@@ -1,14 +1,19 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   applyRestrictedCors,
+  diagnoseAppsScriptVersion,
   getAppsScriptConfig,
   sendJson,
+  type AppsScriptLiveVersionStatus,
 } from '../_lib/emailConfig.ts';
 
 interface HealthResponseBody extends Record<string, unknown> {
   success: boolean;
   service?: string;
   version?: string;
+  expectedVersion?: string;
+  versionStatus?: AppsScriptLiveVersionStatus;
+  configuredEndpoint?: string;
   attachmentSupported?: boolean;
   presentationAllocationSupported?: boolean;
   supportedActions?: string[];
@@ -267,11 +272,18 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         : 'SRMCOP Conference Email Service';
 
     const telemetry = extractValidatedHealthTelemetry(parsedPayload);
+    const versionDiagnostic = diagnoseAppsScriptVersion({
+      configuredUrl: appsScriptConfig.url,
+      liveVersion: telemetry.version ?? null,
+    });
 
     const responseBody: HealthResponseBody = {
       success: true,
       service: serviceName,
       ...(telemetry.version !== undefined ? { version: telemetry.version } : {}),
+      expectedVersion: versionDiagnostic.expectedVersion,
+      versionStatus: versionDiagnostic.liveStatus,
+      configuredEndpoint: versionDiagnostic.configuredEndpoint,
       ...(telemetry.attachmentSupported !== undefined
         ? { attachmentSupported: telemetry.attachmentSupported }
         : {}),

@@ -410,17 +410,17 @@ service cloud.firestore {
         newData.type == oldData.type &&
         newData.referenceId == oldData.referenceId &&
         newData.createdAt == oldData.createdAt &&
-        newData.status in ['Pending', 'Sent', 'Failed'] &&
+        newData.status in ['Pending', 'Sent', 'Duplicate Suppressed', 'Failed', 'Not Sent'] &&
         newData.attemptCount is int && newData.attemptCount >= 1 && newData.attemptCount <= 50 &&
         newData.lastAttemptedAt is string && newData.lastAttemptedAt.size() <= 50 &&
-        (!('sentAt' in newData) || newData.sentAt == null || (newData.sentAt is string && newData.sentAt.size() <= 50)) &&
+        (!('sentAt' in newData) || newData.sentAt == null || (newData.status == 'Sent' && newData.sentAt is string && newData.sentAt.size() <= 50)) &&
         (!('error' in newData) || newData.error == null || (newData.error is string && newData.error.size() <= 500));
     }
 
     function isValidPublicEmailLogCompletion(newData, oldData) {
-      return oldData.status in ['Pending', 'Failed'] &&
+      return oldData.status in ['Pending', 'Failed', 'Not Sent', 'Duplicate Suppressed'] &&
         oldData.type in ['registration_received', 'abstract_confirmation'] &&
-        newData.status in ['Sent', 'Failed'] &&
+        newData.status in ['Sent', 'Duplicate Suppressed', 'Failed', 'Not Sent'] &&
         newData.recipient == oldData.recipient &&
         newData.subject == oldData.subject &&
         newData.attemptCount >= oldData.attemptCount &&

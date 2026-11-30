@@ -60,10 +60,20 @@ import {
   computeAbstractTitleAuthorKey,
   type UniquenessReservationRecord,
 } from './duplicatePreventionService';
+import {
+  buildAbstractAcceptedEventId,
+  buildAbstractSubmittedEventId,
+  buildRegistrationConfirmedEventId,
+  buildRegistrationReceivedEventId,
+  generateAbstractInstanceId,
+  generateRegistrationInstanceId,
+  normalizeInstanceId,
+} from './eventIdentity';
 
 export interface RegistrationRecord {
   id: string; // Document ID (e.g. REG-...)
   registrationId?: string | null; // Official sequential ID: AICONDD001
+  registrationInstanceId?: string; // Immutable unique registration instance ID (survives counter resets)
   title?: string;
   fullName: string;
   normalizedFullName?: string;
@@ -137,10 +147,16 @@ export type OfficialAllocationCategory =
   | 'Poster Presentation'
   | 'E-Poster Presentation';
 
-export type AllocationEmailStatus = 'Not Sent' | 'Pending' | 'Sent' | 'Failed';
+export type AllocationEmailStatus =
+  | 'Not Sent'
+  | 'Pending'
+  | 'Sent'
+  | 'Duplicate Suppressed'
+  | 'Failed';
 
 export interface AllocationHistoryEntry {
   allocationId: string;
+  allocationInstanceId?: string;
   category: OfficialAllocationCategory;
   status: 'Active' | 'Superseded';
   allocatedAt: string;
@@ -155,6 +171,7 @@ export interface AllocationHistoryEntry {
 
 export interface AbstractRecord {
   id: string; // Official sequential ID: AICONDD-ABS-001
+  abstractInstanceId?: string; // Immutable unique abstract instance ID (survives counter resets)
   registrationId: string; // Mandatory linked registration ID: AICONDD001
   registrationDocId?: string;
   title: string;
@@ -194,6 +211,7 @@ export interface AbstractRecord {
   allottedAt?: string;
   officialAllocationCategory?: OfficialAllocationCategory | null;
   presentationAllocationId?: string | null;
+  allocationInstanceId?: string | null;
   allocationStatus?: 'Not Allocated' | 'Active' | null;
   allocationCreatedAt?: string | null;
   allocationCreatedBy?: string | null;
@@ -205,7 +223,7 @@ export interface AbstractRecord {
   acceptancePdfStatus?: 'Pending' | 'Generated' | 'Failed' | null;
   acceptancePdfFilename?: string | null;
   acceptancePdfGeneratedAt?: string | null;
-  acceptanceEmailStatus?: 'Pending' | 'Sent' | 'Failed' | null;
+  acceptanceEmailStatus?: 'Not Sent' | 'Pending' | 'Sent' | 'Duplicate Suppressed' | 'Failed' | null;
   acceptanceEmailSentAt?: string | null;
   acceptanceEmailError?: string | null;
   reviewNotes?: string;
@@ -304,6 +322,8 @@ export async function submitConferenceRegistration(
     : null;
   const counterRef = doc(db, 'systemCounters', 'registrationCounter');
   const timestamp = new Date().toISOString();
+  // Generate immutable registration instance ID once outside transaction retries
+  const registrationInstanceId = generateRegistrationInstanceId();
 
   try {
     const result = await runTransaction(db, async (transaction) => {
@@ -445,6 +465,7 @@ export async function submitConferenceRegistration(
       //    Always enforce safe initial statuses and exclude admin-only verification fields
       //    regardless of whether a browser session happens to be signed into the Admin Portal.
       const {
+        registrationInstanceId: _ignoredRegistrationInstanceId,
         verifiedBy: _ignoredVerifiedBy,
         verifiedAt: _ignoredVerifiedAt,
         duplicateUtrExceptionApproved: _ignoredDupApproved,
@@ -497,6 +518,7 @@ export async function submitConferenceRegistration(
         adminRemarks: '',
         id: newRegId,
         registrationId: newRegId,
+        registrationInstanceId,
         createdAt: timestamp,
       };
       // Strictly guarantee dietaryPreference is never stored on Virtual registration documents
@@ -1182,6 +1204,7 @@ export async function submitAbstractWithAtomicId(params: {
   supportingDocumentFile?: File | null;
   supportingDocumentData?: string;
   recordType?: 'live' | 'test';
+  abstractInstanceId?: string;
 }): Promise<string> {
   const trimmedTitle = params.title.trim().replace(/\s+/g, ' ');
   const trimmedContent = params.abstractContent.trim();
@@ -1203,6 +1226,10 @@ export async function submitAbstractWithAtomicId(params: {
     computeAbstractContentReservationKey(normalizedContent),
     computeAbstractTitleAuthorKey(normalizedTitle, normalizedAuthorEmail),
   ]);
+
+  // Immutable abstract instance ID generated once before transaction retries
+  const abstractInstanceId =
+    normalizeInstanceId(params.abstractInstanceId) || generateAbstractInstanceId();
 
   const counterRef = doc(db, 'systemCounters', 'abstractCounter');
   const regRef = doc(db, 'registrations', params.regDocId);
@@ -1318,6 +1345,7 @@ export async function submitAbstractWithAtomicId(params: {
       // 5. Create abstract document
       const abstractData: AbstractRecord = {
         id: newAbstractId,
+        abstractInstanceId,
         registrationId: params.registrationId,
         registrationDocId: params.regDocId,
         title: trimmedTitle,
@@ -1436,10 +1464,12 @@ export async function deleteAbstractRecord(
     // 1. Inspect abstract reservations before deleting so we only release locks owned by this abstract
     let contentKeyToRelease = '';
     let titleAuthorKeyToRelease = '';
+    let abstractInstanceId = '';
     try {
       const absSnap = await getDoc(doc(db, 'abstractSubmissions', abstractId));
       if (absSnap.exists()) {
         const absData = absSnap.data() as Partial<AbstractRecord>;
+        abstractInstanceId = normalizeInstanceId(absData.abstractInstanceId);
         const bodyText = extractAbstractBodyText(absData.abstractContent);
         contentKeyToRelease =
           absData.abstractContentKey ||
@@ -1476,8 +1506,8 @@ export async function deleteAbstractRecord(
     // 4. Remove associated abstract email logs so stale notifications are not orphaned
     const absKey = abstractId.trim().toUpperCase();
     await deleteEmailLogIdsSafely([
-      `EMAIL_ABS_SUBMITTED_${absKey}`,
-      `EMAIL_ABS_ACCEPTED_${absKey}`,
+      buildAbstractSubmittedEventId({ id: absKey, abstractInstanceId }),
+      buildAbstractAcceptedEventId({ id: absKey, abstractInstanceId }),
     ]);
 
     // 5. Unlink only this abstract ID from the registration document (preserving any other distinct abstracts)
@@ -1551,6 +1581,7 @@ export async function deleteRegistrationRecord(
     let utrKeyToRelease = '';
     let emailKeyToRelease = '';
     let mobileKeyToRelease = '';
+    let registrationInstanceId = '';
     let allLinkedAbstracts: string[] = linkedAbstractId ? [linkedAbstractId] : [];
     let snapshotSummary = '';
 
@@ -1558,6 +1589,7 @@ export async function deleteRegistrationRecord(
       const existingRegSnap = await getDoc(doc(db, 'registrations', regDocId));
       if (existingRegSnap.exists()) {
         const regData = existingRegSnap.data() as Partial<RegistrationRecord>;
+        registrationInstanceId = normalizeInstanceId(regData.registrationInstanceId);
         utrKeyToRelease =
           regData.transactionReferenceKey ||
           (regData.transactionReference
@@ -1626,8 +1658,8 @@ export async function deleteRegistrationRecord(
       .map((v) => v.trim().toUpperCase())
       .filter(Boolean);
     const regLogIds = regKeys.flatMap((key) => [
-      `EMAIL_REG_RECEIVED_${key}`,
-      `EMAIL_REG_CONFIRMED_${key}`,
+      buildRegistrationReceivedEventId({ id: key, registrationId: key, registrationInstanceId }),
+      buildRegistrationConfirmedEventId({ id: key, registrationId: key, registrationInstanceId }),
     ]);
     await deleteEmailLogIdsSafely(regLogIds);
 

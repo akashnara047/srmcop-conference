@@ -23,6 +23,7 @@ import {
   handleFirestoreError,
   OperationType,
 } from './firebase';
+import { extractSequentialIdFromEventSuffix } from './eventIdentity';
 import {
   executeFullDatabaseBackup,
   verifyBackupAuthorization,
@@ -159,7 +160,7 @@ const EMAIL_EVENT_PREFIXES = [
 const SEQUENTIAL_REG_ID_PATTERN = /^AICONDD\d+$/i;
 const SEQUENTIAL_ABS_ID_PATTERN = /^AICONDD-ABS-\d+$/i;
 const SEQUENTIAL_ALLOC_EVENT_PATTERN =
-  /^EMAIL_PRES_ALLOC_AICONDD-(?:OR|POST|EPOST)-2027-\d+(?:_(?:1|R\d+))?$/i;
+  /^EMAIL_PRES_ALLOC_AICONDD-(?:OR|POST|EPOST)-2027-\d+(?:__[A-Z0-9_-]+)?(?:_(?:1|R\d+))?$/i;
 
 function formatRegIdFromSeq(seq: number): string {
   return `AICONDD${String(seq + 1).padStart(3, '0')}`;
@@ -224,7 +225,7 @@ async function fetchAllCollectionDocs(
   return results;
 }
 
-function isAssociatedEmailLog(
+export function isAssociatedEmailLog(
   logId: string,
   data: DocumentData,
   deletedRegKeys: Set<string>,
@@ -248,17 +249,19 @@ function isAssociatedEmailLog(
     return true;
   }
 
-  // Canonical sequential event IDs (e.g., EMAIL_REG_RECEIVED_AICONDD001, EMAIL_ABS_SUBMITTED_AICONDD-ABS-001)
-  // Must be cleared so fresh trial run participants starting from AICONDD001 / AICONDD-ABS-001 are not blocked
-  // by deterministic duplicate-email prevention.
+  // Canonical sequential or instance-scoped event IDs
+  // (e.g. EMAIL_REG_RECEIVED_AICONDD001, EMAIL_REG_RECEIVED_AICONDD001__REGI_..., EMAIL_ABS_SUBMITTED_AICONDD-ABS-001__ABSI_...)
   for (const prefix of EMAIL_EVENT_PREFIXES) {
     if (upperId.startsWith(prefix)) {
-      const suffix = upperId.slice(prefix.length);
+      const rawSuffix = upperId.slice(prefix.length);
+      const baseId = extractSequentialIdFromEventSuffix(rawSuffix);
       if (
-        deletedRegKeys.has(suffix) ||
-        deletedAbsKeys.has(suffix) ||
-        SEQUENTIAL_REG_ID_PATTERN.test(suffix) ||
-        SEQUENTIAL_ABS_ID_PATTERN.test(suffix)
+        deletedRegKeys.has(rawSuffix) ||
+        deletedRegKeys.has(baseId) ||
+        deletedAbsKeys.has(rawSuffix) ||
+        deletedAbsKeys.has(baseId) ||
+        SEQUENTIAL_REG_ID_PATTERN.test(baseId) ||
+        SEQUENTIAL_ABS_ID_PATTERN.test(baseId)
       ) {
         return true;
       }

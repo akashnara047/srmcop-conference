@@ -151,13 +151,19 @@ import {
   cleanupOrphanedFailedEmailLogs,
   findOrphanedFailedEmailLogs,
   getAbstractAcceptedEventId,
-  getAbstractSubmittedEventId,
-  getRegistrationConfirmedEventId,
-  getRegistrationReceivedEventId,
   retryEmailNotification,
   triggerAbstractAcceptedEmail,
   triggerRegistrationConfirmedEmail,
 } from '../lib/emailService';
+import {
+  normalizeAdminEmailLogStatus,
+  resolveAbstractEmailView,
+  formatAllocationModalEmailDescription,
+  resolveAllocationModalEmailState,
+  resolveConsolidatedAcceptanceCommStatus,
+  resolveRegistrationEmailView,
+} from '../lib/emailStatusUi';
+import { extractInstanceIdFromEventId } from '../lib/eventIdentity';
 import {
   OFFICIAL_ALLOCATION_CATEGORIES,
   approveAndAllocateAbstract,
@@ -281,8 +287,8 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
   const [reviewModalSuccess, setReviewModalSuccess] = useState<{
     allocationId: string;
     category: OfficialAllocationCategory;
-    pdfStatus?: 'Generated' | 'Failed';
-    emailStatus?: 'Sent' | 'Failed' | 'Pending';
+    pdfStatus?: 'Pending' | 'Generated' | 'Failed';
+    emailStatus?: 'Sent' | 'Already Sent' | 'Duplicate Suppressed' | 'Failed' | 'Pending';
     emailError?: string | null;
   } | null>(null);
   const inFlightAbstractApprovalIdsRef = useRef<Set<string>>(new Set());
@@ -773,10 +779,11 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
       let emailNote = '';
       try {
         const emailResult = await triggerRegistrationConfirmedEmail(verifiedRegSnapshot);
-        if (emailResult.success) {
-          emailNote = emailResult.duplicatePrevented
-            ? ' Confirmation email already sent previously.'
-            : ' Confirmation email with Receipt PDF sent.';
+        if (emailResult.outcome === 'DUPLICATE_SUPPRESSED' || emailResult.duplicatePrevented) {
+          emailNote =
+            ' Confirmation email duplicate-suppressed in backend (no new email dispatched).';
+        } else if (emailResult.success) {
+          emailNote = ' Confirmation email with Receipt PDF sent.';
         } else {
           emailNote = ` Confirmation email failed (${emailResult.error || 'upstream error'}) — use Retry in dashboard.`;
         }
@@ -997,7 +1004,15 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
           ? `Category changed (${result.previousAllocationId} marked Superseded). `
           : '';
 
-      if (emailResult.success) {
+      if (emailResult.outcome === 'DUPLICATE_SUPPRESSED' || emailResult.duplicatePrevented) {
+        const msg = `${changePrefix}Official Presentation Allocation saved as ${result.allocationId} (${result.category}), but email dispatch was Duplicate Suppressed (${emailResult.error || 'no new email sent'}).`;
+        setAllocationModalFeedback({ type: 'warning', text: msg });
+        setActionSuccessMsg(msg);
+      } else if (
+        emailResult.success &&
+        emailResult.outcome === 'SENT' &&
+        emailResult.newlySent
+      ) {
         const msg = `${changePrefix}Official Presentation Allocation confirmed: ${result.allocationId} (${result.category}). Confirmation PDF email sent to presenting author.`;
         setAllocationModalFeedback({ type: 'success', text: msg });
         setActionSuccessMsg(msg);
@@ -1031,17 +1046,23 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
       if (!isPostApprovalCategoryCorrection && targetAbs.status === 'Accepted') {
         // Guard against dispatching a separate allocation-only email for initial approvals;
         // initial acceptance & allocation are consolidated in abstract_acceptance (+ PDF).
-        const accEventId = getAbstractAcceptedEventId(targetAbs.id);
+        const accEventId = getAbstractAcceptedEventId(targetAbs);
         const retryRes = await retryEmailNotification({
           eventId: accEventId,
           eventType: 'abstract_acceptance',
           registration: linkedReg,
           abstract: targetAbs,
         });
-        if (retryRes.success) {
-          const msg = retryRes.duplicatePrevented
-            ? `Consolidated Acceptance & Allocation email (${targetAbs.presentationAllocationId}) was already delivered previously; duplicate blocked.`
-            : `Consolidated Acceptance & Allocation email (${targetAbs.presentationAllocationId}) sent successfully with attached PDF.`;
+        if (retryRes.status === 'Already Sent') {
+          const msg = `Consolidated Acceptance & Allocation email (${targetAbs.presentationAllocationId}) was Already Sent previously (no new email sent).`;
+          setAllocationModalFeedback({ type: 'warning', text: msg });
+          setActionSuccessMsg(msg);
+        } else if (retryRes.outcome === 'DUPLICATE_SUPPRESSED' || retryRes.duplicatePrevented) {
+          const msg = `Consolidated Acceptance & Allocation email (${targetAbs.presentationAllocationId}) was Duplicate Suppressed (no new email sent).`;
+          setAllocationModalFeedback({ type: 'warning', text: msg });
+          setActionSuccessMsg(msg);
+        } else if (retryRes.success) {
+          const msg = `Consolidated Acceptance & Allocation email (${targetAbs.presentationAllocationId}) sent successfully with attached PDF.`;
           setAllocationModalFeedback({ type: 'success', text: msg });
           setActionSuccessMsg(msg);
         } else {
@@ -1058,7 +1079,15 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
         registration: linkedReg,
         isResend: true,
       });
-      if (emailResult.success) {
+      if (emailResult.outcome === 'DUPLICATE_SUPPRESSED' || emailResult.duplicatePrevented) {
+        const msg = `Official Presentation Allocation Correction email (${targetAbs.presentationAllocationId}) was Duplicate Suppressed (no new email sent).`;
+        setAllocationModalFeedback({ type: 'warning', text: msg });
+        setActionSuccessMsg(msg);
+      } else if (
+        emailResult.success &&
+        emailResult.outcome === 'SENT' &&
+        emailResult.newlySent
+      ) {
         const msg = `Official Presentation Allocation Correction email (${targetAbs.presentationAllocationId}) sent successfully with attached PDF.`;
         setAllocationModalFeedback({ type: 'success', text: msg });
         setActionSuccessMsg(msg);
@@ -1162,23 +1191,72 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
           registrations
         );
         const emailResult = await triggerAbstractAcceptedEmail(result.updatedAbstract, linkedReg);
-        if (emailResult.success) {
+        const resolvedPdfStatus: 'Pending' | 'Generated' | 'Failed' =
+          emailResult.acceptancePdfStatus === 'Generated'
+            ? 'Generated'
+            : emailResult.acceptancePdfStatus === 'Failed'
+            ? 'Failed'
+            : emailResult.acceptancePdfStatus === 'Pending'
+            ? 'Pending'
+            : result.updatedAbstract.acceptancePdfStatus === 'Generated'
+            ? 'Generated'
+            : result.updatedAbstract.acceptancePdfStatus === 'Failed'
+            ? 'Failed'
+            : 'Pending';
+
+        if (emailResult.status === 'Already Sent') {
           setReviewModalSuccess({
             allocationId: result.allocationId,
             category: result.category,
-            pdfStatus: 'Generated',
+            pdfStatus: resolvedPdfStatus,
+            emailStatus: 'Already Sent',
+            emailError:
+              emailResult.error ||
+              'Email was already sent previously; no new email sent.',
+          });
+          emailNote = ' Acceptance email was Already Sent previously (no new email sent).';
+        } else if (emailResult.outcome === 'DUPLICATE_SUPPRESSED' || emailResult.duplicatePrevented) {
+          setReviewModalSuccess({
+            allocationId: result.allocationId,
+            category: result.category,
+            pdfStatus: resolvedPdfStatus,
+            emailStatus: 'Duplicate Suppressed',
+            emailError:
+              emailResult.error ||
+              'Duplicate suppressed by backend email engine; no new email sent.',
+          });
+          emailNote = ' Acceptance email was Duplicate Suppressed (no new email sent).';
+        } else if (emailResult.success) {
+          const sentPdfStatus: 'Pending' | 'Generated' | 'Failed' =
+            emailResult.acceptancePdfStatus === 'Generated'
+              ? 'Generated'
+              : emailResult.acceptancePdfStatus === 'Failed'
+              ? 'Failed'
+              : 'Pending';
+          setReviewModalSuccess({
+            allocationId: result.allocationId,
+            category: result.category,
+            pdfStatus:
+              emailResult.acceptancePdfStatus === 'Generated'
+                ? 'Generated'
+                : emailResult.acceptancePdfStatus === 'Failed'
+                ? 'Failed'
+                : 'Pending',
             emailStatus: 'Sent',
             emailError: null,
           });
-          emailNote = emailResult.duplicatePrevented
-            ? ' Consolidated acceptance PDF email already delivered previously.'
-            : ' Consolidated acceptance PDF & email sent.';
+          emailNote =
+            sentPdfStatus === 'Generated'
+              ? ' Consolidated acceptance PDF & email sent.'
+              : sentPdfStatus === 'Failed'
+              ? ' Consolidated acceptance email sent (PDF generation failed).'
+              : ' Consolidated acceptance email sent (PDF status pending).';
         } else {
           const isPdfErr = (emailResult.error || '').toLowerCase().includes('pdf generation failed');
           setReviewModalSuccess({
             allocationId: result.allocationId,
             category: result.category,
-            pdfStatus: isPdfErr ? 'Failed' : 'Generated',
+            pdfStatus: isPdfErr ? 'Failed' : resolvedPdfStatus,
             emailStatus: 'Failed',
             emailError: emailResult.error || 'Email service unavailable.',
           });
@@ -1190,7 +1268,12 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
         setReviewModalSuccess({
           allocationId: result.allocationId,
           category: result.category,
-          pdfStatus: 'Generated',
+          pdfStatus:
+            result.updatedAbstract.acceptancePdfStatus === 'Generated'
+              ? 'Generated'
+              : result.updatedAbstract.acceptancePdfStatus === 'Failed'
+              ? 'Failed'
+              : 'Pending',
           emailStatus: 'Failed',
           emailError: errMsg,
         });
@@ -1453,9 +1536,10 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
 
               try {
                 const emailRes = await triggerRegistrationConfirmedEmail(verifiedSnapshot);
-                if (emailRes.success) {
-                  if (emailRes.duplicatePrevented) emailsDuplicatePrevented += 1;
-                  else emailsSent += 1;
+                if (emailRes.outcome === 'DUPLICATE_SUPPRESSED' || emailRes.duplicatePrevented) {
+                  emailsDuplicatePrevented += 1;
+                } else if (emailRes.success) {
+                  emailsSent += 1;
                 } else {
                   emailsFailed += 1;
                 }
@@ -1831,59 +1915,8 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
     return map;
   }, [emailLogs]);
 
-  const normalizeLogStatus = (log?: EmailLogRecord): 'Sent' | 'Pending' | 'Failed' | 'Not Sent' => {
-    if (!log) return 'Not Sent';
-    if (log.status === 'Sent' || (log.status as string) === 'Delivered') return 'Sent';
-    if (log.status === 'Pending') return 'Pending';
-    if (log.status === 'Failed') return 'Failed';
-    return 'Not Sent';
-  };
-
-  const getConsolidatedAcceptanceCommStatus = (
-    abs: AbstractRecord,
-    accLog?: EmailLogRecord
-  ): {
-    pdfStatus: 'Pending' | 'PDF Generated' | 'PDF Failed';
-    emailStatus: 'Pending' | 'Email Sent' | 'Email Failed' | 'Not Sent';
-    retryAvailable: boolean;
-    errorText: string | null;
-  } => {
-    const logStatus = normalizeLogStatus(accLog);
-    const effectiveEmailRaw =
-      logStatus !== 'Not Sent'
-        ? logStatus
-        : abs.acceptanceEmailStatus === 'Sent' ||
-          abs.acceptanceEmailStatus === 'Failed' ||
-          abs.acceptanceEmailStatus === 'Pending'
-        ? abs.acceptanceEmailStatus
-        : abs.allocationEmailStatus === 'Sent' || abs.allocationEmailStatus === 'Failed'
-        ? abs.allocationEmailStatus
-        : abs.status === 'Accepted'
-        ? 'Pending'
-        : 'Not Sent';
-
-    const pdfStatus: 'Pending' | 'PDF Generated' | 'PDF Failed' =
-      abs.acceptancePdfStatus === 'Failed'
-        ? 'PDF Failed'
-        : abs.acceptancePdfStatus === 'Generated' || accLog?.hasAttachment || effectiveEmailRaw === 'Sent'
-        ? 'PDF Generated'
-        : 'Pending';
-
-    const emailStatus: 'Pending' | 'Email Sent' | 'Email Failed' | 'Not Sent' =
-      effectiveEmailRaw === 'Sent'
-        ? 'Email Sent'
-        : effectiveEmailRaw === 'Failed'
-        ? 'Email Failed'
-        : effectiveEmailRaw === 'Pending'
-        ? 'Pending'
-        : 'Not Sent';
-
-    const retryAvailable =
-      abs.status === 'Accepted' && (emailStatus === 'Email Failed' || pdfStatus === 'PDF Failed');
-    const errorText = accLog?.error || abs.acceptanceEmailError || abs.allocationEmailError || null;
-
-    return { pdfStatus, emailStatus, retryAvailable, errorText };
-  };
+  const normalizeLogStatus = normalizeAdminEmailLogStatus;
+  const getConsolidatedAcceptanceCommStatus = resolveConsolidatedAcceptanceCommStatus;
 
   const emailDeliverySummary = useMemo(() => {
     const types: EmailEventType[] = [
@@ -1892,24 +1925,37 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
       'abstract_confirmation',
       'abstract_acceptance',
     ];
-    const counts: Record<EmailEventType, { sent: number; failed: number; pending: number }> = {
-      registration_received: { sent: 0, failed: 0, pending: 0 },
-      registration_confirmation: { sent: 0, failed: 0, pending: 0 },
-      abstract_confirmation: { sent: 0, failed: 0, pending: 0 },
-      abstract_acceptance: { sent: 0, failed: 0, pending: 0 },
+    const counts: Record<
+      EmailEventType,
+      {
+        sent: number;
+        alreadySent: number;
+        failed: number;
+        duplicateSuppressed: number;
+        pending: number;
+      }
+    > = {
+      registration_received: { sent: 0, alreadySent: 0, failed: 0, duplicateSuppressed: 0, pending: 0 },
+      registration_confirmation: { sent: 0, alreadySent: 0, failed: 0, duplicateSuppressed: 0, pending: 0 },
+      abstract_confirmation: { sent: 0, alreadySent: 0, failed: 0, duplicateSuppressed: 0, pending: 0 },
+      abstract_acceptance: { sent: 0, alreadySent: 0, failed: 0, duplicateSuppressed: 0, pending: 0 },
     };
 
     for (const log of visibleEmailLogs) {
       if (!types.includes(log.type)) continue;
       const st = normalizeLogStatus(log);
       if (st === 'Sent') counts[log.type].sent += 1;
+      else if (st === 'Already Sent') counts[log.type].alreadySent += 1;
+      else if (st === 'Duplicate Suppressed') counts[log.type].duplicateSuppressed += 1;
       else if (st === 'Failed') counts[log.type].failed += 1;
       else if (st === 'Pending') counts[log.type].pending += 1;
     }
 
-    const failedLogs = visibleEmailLogs.filter(
-      (log) => types.includes(log.type) && normalizeLogStatus(log) === 'Failed'
-    );
+    const failedLogs = visibleEmailLogs.filter((log) => {
+      if (!types.includes(log.type)) return false;
+      const st = normalizeLogStatus(log);
+      return st === 'Failed';
+    });
 
     return { counts, failedLogs };
   }, [visibleEmailLogs]);
@@ -1928,11 +1974,19 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
       let resolvedReg = params.registration;
       let resolvedAbs = params.abstract;
 
+      const parsedInstanceId = extractInstanceIdFromEventId(params.eventId);
+
       if (!resolvedAbs && (params.eventType === 'abstract_confirmation' || params.eventType === 'abstract_acceptance')) {
         const log = emailLogMap.get(params.eventId);
         const absId = log?.abstractId || log?.referenceId;
         if (absId) {
-          resolvedAbs = abstracts.find((a) => a.id.toUpperCase() === absId.toUpperCase());
+          resolvedAbs = abstracts.find((a) => {
+            if (a.id.toUpperCase() !== absId.toUpperCase()) return false;
+            if (parsedInstanceId) {
+              return (a.abstractInstanceId || '').toUpperCase() === parsedInstanceId;
+            }
+            return true;
+          });
         }
       }
 
@@ -1943,12 +1997,17 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
           const log = emailLogMap.get(params.eventId);
           const regKey = (log?.registrationId || log?.referenceId || '').toUpperCase();
           const regDocKey = log?.regDocId;
-          resolvedReg = registrations.find(
-            (r) =>
+          resolvedReg = registrations.find((r) => {
+            const matchesSeq =
               (regDocKey && r.id === regDocKey) ||
               (r.registrationId && r.registrationId.toUpperCase() === regKey) ||
-              r.id.toUpperCase() === regKey
-          );
+              r.id.toUpperCase() === regKey;
+            if (!matchesSeq) return false;
+            if (parsedInstanceId) {
+              return (r.registrationInstanceId || '').toUpperCase() === parsedInstanceId;
+            }
+            return true;
+          });
         }
       }
 
@@ -1960,12 +2019,16 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
       });
 
       const label = EMAIL_EVENT_LABELS[params.eventType] || params.eventType;
-      if (result.success) {
+      if (result.status === 'Already Sent') {
         setActionSuccessMsg(
-          result.duplicatePrevented
-            ? `${label} email (${params.eventId}) was already delivered previously; duplicate blocked.`
-            : `${label} email (${params.eventId}) sent successfully.`
+          `${label} email (${params.eventId}) was Already Sent previously (no new email dispatched).`
         );
+      } else if (result.outcome === 'DUPLICATE_SUPPRESSED' || result.duplicatePrevented) {
+        setActionSuccessMsg(
+          `${label} email (${params.eventId}) was Duplicate Suppressed by backend email engine (no new email dispatched).`
+        );
+      } else if (result.success) {
+        setActionSuccessMsg(`${label} email (${params.eventId}) sent successfully.`);
       } else {
         setActionSuccessMsg(
           `${label} email (${params.eventId}) retry failed: ${result.error || 'Email service unavailable.'}`
@@ -2847,9 +2910,29 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                             Sent
                           </span>
                         </div>
-                        <div className="flex items-center gap-2 text-[10px] pt-0.5">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] pt-0.5">
+                          <span
+                            className={
+                              stat.alreadySent > 0
+                                ? 'text-sky-700 font-bold'
+                                : 'text-slate-400'
+                            }
+                          >
+                            Already Sent: {stat.alreadySent}
+                          </span>
+                          <span className="text-slate-300">·</span>
                           <span className={stat.failed > 0 ? 'text-red-600 font-bold' : 'text-slate-400'}>
                             Failed: {stat.failed}
+                          </span>
+                          <span className="text-slate-300">·</span>
+                          <span
+                            className={
+                              stat.duplicateSuppressed > 0
+                                ? 'text-orange-600 font-bold'
+                                : 'text-slate-400'
+                            }
+                          >
+                            Suppressed: {stat.duplicateSuppressed}
                           </span>
                           <span className="text-slate-300">·</span>
                           <span className={stat.pending > 0 ? 'text-amber-600 font-bold' : 'text-slate-400'}>
@@ -2868,52 +2951,64 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                         <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
                         <span>
                           {emailDeliverySummary.failedLogs.length} Failed Email Notification
-                          {emailDeliverySummary.failedLogs.length === 1 ? '' : 's'} Requiring Retry
+                          {emailDeliverySummary.failedLogs.length === 1 ? '' : 's'} Requiring Review or Retry
                         </span>
                       </div>
                     </div>
                     <div className="space-y-2 max-h-56 overflow-y-auto">
-                      {emailDeliverySummary.failedLogs.map((log) => (
-                        <div
-                          key={log.eventId || log.id}
-                          className="bg-white rounded-lg border border-red-200/80 p-2.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-bold text-slate-900">
-                                {EMAIL_EVENT_LABELS[log.type] || log.type}
-                              </span>
-                              <span className="font-mono text-[11px] text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded">
-                                {log.referenceId}
-                              </span>
-                              <span className="text-slate-500 text-[11px] truncate">{log.recipient}</span>
-                            </div>
-                            <div className="text-[11px] text-red-700 truncate" title={log.error || ''}>
-                              {log.error || 'Delivery error'} (Attempts: {log.attemptCount || 1})
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={retryingEmailEventId === (log.eventId || log.id)}
-                            onClick={() =>
-                              handleRetryOrSendEmail({
-                                eventId: log.eventId || log.id,
-                                eventType: log.type,
-                              })
-                            }
-                            className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
+                      {emailDeliverySummary.failedLogs.map((log) => {
+                        const logSt = normalizeLogStatus(log);
+                        return (
+                          <div
+                            key={log.eventId || log.id}
+                            className="bg-white rounded-lg border border-red-200/80 p-2.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                           >
-                            <RefreshCw
-                              className={`w-3 h-3 ${
-                                retryingEmailEventId === (log.eventId || log.id) ? 'animate-spin' : ''
-                              }`}
-                            />
-                            <span>
-                              {retryingEmailEventId === (log.eventId || log.id) ? 'Retrying...' : 'Retry Email'}
-                            </span>
-                          </button>
-                        </div>
-                      ))}
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-bold text-slate-900">
+                                  {EMAIL_EVENT_LABELS[log.type] || log.type}
+                                </span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                    logSt === 'Duplicate Suppressed'
+                                      ? 'bg-orange-100 text-orange-800'
+                                      : 'bg-red-100 text-red-800'
+                                  }`}
+                                >
+                                  {logSt}
+                                </span>
+                                <span className="font-mono text-[11px] text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded">
+                                  {log.referenceId}
+                                </span>
+                                <span className="text-slate-500 text-[11px] truncate">{log.recipient}</span>
+                              </div>
+                              <div className="text-[11px] text-red-700 truncate" title={log.error || ''}>
+                                {log.error || 'Delivery error'} (Attempts: {log.attemptCount || 1})
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={retryingEmailEventId === (log.eventId || log.id)}
+                              onClick={() =>
+                                handleRetryOrSendEmail({
+                                  eventId: log.eventId || log.id,
+                                  eventType: log.type,
+                                })
+                              }
+                              className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
+                            >
+                              <RefreshCw
+                                className={`w-3 h-3 ${
+                                  retryingEmailEventId === (log.eventId || log.id) ? 'animate-spin' : ''
+                                }`}
+                              />
+                              <span>
+                                {retryingEmailEventId === (log.eventId || log.id) ? 'Retrying...' : 'Retry Email'}
+                              </span>
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -3811,15 +3906,16 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                                     {reg.paymentStatus}
                                   </span>
                                   {(() => {
-                                    const regKey = (reg.registrationId || reg.id || '').trim().toUpperCase();
-                                    const doneId = getRegistrationReceivedEventId(regKey);
-                                    const confId = getRegistrationConfirmedEventId(regKey);
-                                    const doneLog = emailLogMap.get(doneId);
-                                    const confLog = emailLogMap.get(confId);
-                                    const doneStatus = normalizeLogStatus(doneLog);
-                                    const confStatus = normalizeLogStatus(confLog);
-                                    const isVerified =
-                                      reg.paymentStatus === 'Verified' && reg.registrationStatus === 'Approved';
+                                    const regView = resolveRegistrationEmailView(reg, emailLogMap);
+                                    const {
+                                      doneEventId: doneId,
+                                      confEventId: confId,
+                                      doneLog,
+                                      confLog,
+                                      doneStatus,
+                                      confStatus,
+                                      isVerified,
+                                    } = regView;
 
                                     return (
                                       <div className="mt-1 flex flex-wrap items-center gap-1 text-[9px]">
@@ -3827,13 +3923,25 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                                           className={`px-1.5 py-0.5 rounded font-semibold ${
                                             doneStatus === 'Sent'
                                               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                              : doneStatus === 'Already Sent'
+                                              ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                                              : doneStatus === 'Duplicate Suppressed'
+                                              ? 'bg-orange-50 text-orange-700 border border-orange-200'
                                               : doneStatus === 'Failed'
                                               ? 'bg-red-50 text-red-700 border border-red-200'
                                               : doneStatus === 'Pending'
                                               ? 'bg-amber-50 text-amber-700 border border-amber-200'
                                               : 'bg-slate-50 text-slate-400 border border-slate-200'
                                           }`}
-                                          title={doneLog?.error || `Registration Done Email: ${doneStatus}`}
+                                          title={
+                                            doneStatus === 'Already Sent'
+                                              ? `Registration Done Email: Already Sent previously (no new email sent)${
+                                                  regView.doneSentAt
+                                                    ? ` · Original dispatch: ${new Date(regView.doneSentAt).toLocaleString('en-IN')}`
+                                                    : ''
+                                                }`
+                                              : regView.doneError || `Registration Done Email: ${doneStatus}`
+                                          }
                                         >
                                           Done: {doneStatus}
                                         </span>
@@ -3859,17 +3967,31 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                                               className={`px-1.5 py-0.5 rounded font-semibold ${
                                                 confStatus === 'Sent'
                                                   ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                                  : confStatus === 'Already Sent'
+                                                  ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                                                  : confStatus === 'Duplicate Suppressed'
+                                                  ? 'bg-orange-50 text-orange-700 border border-orange-200'
                                                   : confStatus === 'Failed'
                                                   ? 'bg-red-50 text-red-700 border border-red-200'
                                                   : confStatus === 'Pending'
                                                   ? 'bg-amber-50 text-amber-700 border border-amber-200'
                                                   : 'bg-slate-50 text-slate-400 border border-slate-200'
                                               }`}
-                                              title={confLog?.error || `Registration Confirmation Email: ${confStatus}`}
+                                              title={
+                                                confStatus === 'Already Sent'
+                                                  ? `Registration Confirmation Email: Already Sent previously (no new email sent)${
+                                                      regView.confSentAt
+                                                        ? ` · Original dispatch: ${new Date(regView.confSentAt).toLocaleString('en-IN')}`
+                                                        : ''
+                                                    }`
+                                                  : regView.confError ||
+                                                    `Registration Confirmation Email: ${confStatus}`
+                                              }
                                             >
                                               Conf: {confStatus}
                                             </span>
-                                            {(confStatus === 'Failed' || (isVerified && confStatus === 'Not Sent')) && (
+                                            {(confStatus === 'Failed' ||
+                                              (isVerified && confStatus === 'Not Sent')) && (
                                               <button
                                                 type="button"
                                                 disabled={retryingEmailEventId === confId}
@@ -5581,31 +5703,40 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                                               {abs.presentationAllocationId}
                                             </span>
                                             {(() => {
-                                              const accLog = emailLogMap.get(
-                                                getAbstractAcceptedEventId(abs.id)
-                                              );
-                                              const comm = getConsolidatedAcceptanceCommStatus(
+                                              const { accComm } = resolveAbstractEmailView(
                                                 abs,
-                                                accLog
+                                                emailLogMap
                                               );
                                               return (
                                                 <span
                                                   className={`inline-block px-1 py-0.5 rounded text-[8.5px] font-bold uppercase ${
-                                                    comm.emailStatus === 'Email Sent'
+                                                    accComm.emailStatus === 'Email Sent'
                                                       ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                                      : comm.emailStatus === 'Email Failed'
+                                                      : accComm.emailStatus === 'Already Sent'
+                                                      ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                                                      : accComm.emailStatus === 'Duplicate Suppressed'
+                                                      ? 'bg-orange-50 text-orange-700 border border-orange-200'
+                                                      : accComm.emailStatus === 'Email Failed'
                                                       ? 'bg-red-50 text-red-700 border border-red-200'
+                                                      : accComm.emailStatus === 'Not Sent'
+                                                      ? 'bg-slate-50 text-slate-500 border border-slate-200'
                                                       : 'bg-amber-50 text-amber-700 border border-amber-200'
                                                   }`}
                                                   title={
-                                                    comm.errorText ||
-                                                    `Consolidated Acceptance + Allocation Email: ${comm.emailStatus} (${comm.pdfStatus})`
+                                                    accComm.errorText ||
+                                                    `Consolidated Acceptance + Allocation Email: ${accComm.emailStatus} (${accComm.pdfStatus})`
                                                   }
                                                 >
-                                                  {comm.emailStatus === 'Email Sent'
+                                                  {accComm.emailStatus === 'Email Sent'
                                                     ? 'Mail Sent'
-                                                    : comm.emailStatus === 'Email Failed'
+                                                    : accComm.emailStatus === 'Already Sent'
+                                                    ? 'Already Sent'
+                                                    : accComm.emailStatus === 'Duplicate Suppressed'
+                                                    ? 'Suppressed'
+                                                    : accComm.emailStatus === 'Email Failed'
                                                     ? 'Mail Failed'
+                                                    : accComm.emailStatus === 'Not Sent'
+                                                    ? 'Not Sent'
                                                     : 'Mail Pend'}
                                                 </span>
                                               );
@@ -5644,12 +5775,15 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                                     {abs.status}
                                   </span>
                                   {(() => {
-                                    const subId = getAbstractSubmittedEventId(abs.id);
-                                    const accId = getAbstractAcceptedEventId(abs.id);
-                                    const subLog = emailLogMap.get(subId);
-                                    const accLog = emailLogMap.get(accId);
-                                    const subStatus = normalizeLogStatus(subLog);
-                                    const accComm = getConsolidatedAcceptanceCommStatus(abs, accLog);
+                                    const absView = resolveAbstractEmailView(abs, emailLogMap);
+                                    const {
+                                      subEventId: subId,
+                                      accEventId: accId,
+                                      accLog,
+                                      subStatus,
+                                      subError,
+                                      accComm,
+                                    } = absView;
 
                                     return (
                                       <div className="mt-1 flex flex-wrap items-center gap-1 text-[9px]">
@@ -5657,13 +5791,17 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                                           className={`px-1.5 py-0.5 rounded font-semibold ${
                                             subStatus === 'Sent'
                                               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                              : subStatus === 'Already Sent'
+                                              ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                                              : subStatus === 'Duplicate Suppressed'
+                                              ? 'bg-orange-50 text-orange-700 border border-orange-200'
                                               : subStatus === 'Failed'
                                               ? 'bg-red-50 text-red-700 border border-red-200'
                                               : subStatus === 'Pending'
                                               ? 'bg-amber-50 text-amber-700 border border-amber-200'
                                               : 'bg-slate-50 text-slate-400 border border-slate-200'
                                           }`}
-                                          title={subLog?.error || `Abstract Submission Email: ${subStatus}`}
+                                          title={subError || `Abstract Submission Email: ${subStatus}`}
                                         >
                                           Sub: {subStatus}
                                         </span>
@@ -5705,6 +5843,10 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                                               className={`px-1.5 py-0.5 rounded font-semibold ${
                                                 accComm.emailStatus === 'Email Sent'
                                                   ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                                  : accComm.emailStatus === 'Already Sent'
+                                                  ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                                                  : accComm.emailStatus === 'Duplicate Suppressed'
+                                                  ? 'bg-orange-50 text-orange-700 border border-orange-200'
                                                   : accComm.emailStatus === 'Email Failed'
                                                   ? 'bg-red-50 text-red-700 border border-red-200'
                                                   : accComm.emailStatus === 'Pending'
@@ -5723,10 +5865,12 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                                                 Retry Available
                                               </span>
                                             )}
-                                            {(accComm.emailStatus === 'Email Failed' ||
-                                              accComm.pdfStatus === 'PDF Failed' ||
-                                              (abs.status === 'Accepted' &&
-                                                accComm.emailStatus !== 'Email Sent')) && (
+                                            {accComm.emailStatus !== 'Email Sent' &&
+                                              accComm.emailStatus !== 'Already Sent' &&
+                                              accComm.emailStatus !== 'Duplicate Suppressed' &&
+                                              (accComm.emailStatus === 'Email Failed' ||
+                                                accComm.pdfStatus === 'PDF Failed' ||
+                                                abs.status === 'Accepted') && (
                                               <button
                                                 type="button"
                                                 disabled={retryingEmailEventId === accId}
@@ -5747,7 +5891,8 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                                               >
                                                 {retryingEmailEventId === accId
                                                   ? '...'
-                                                  : accComm.retryAvailable
+                                                  : accComm.emailStatus === 'Email Failed' ||
+                                                    accComm.pdfStatus === 'PDF Failed'
                                                   ? 'Retry'
                                                   : 'Send'}
                                               </button>
@@ -6635,15 +6780,20 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                   <span>Email Notification Status</span>
                 </div>
                 {(() => {
-                  const regKey = (selectedReg.registrationId || selectedReg.id || '').trim().toUpperCase();
-                  const doneId = getRegistrationReceivedEventId(regKey);
-                  const confId = getRegistrationConfirmedEventId(regKey);
-                  const doneLog = emailLogMap.get(doneId);
-                  const confLog = emailLogMap.get(confId);
-                  const doneStatus = normalizeLogStatus(doneLog);
-                  const confStatus = normalizeLogStatus(confLog);
-                  const isVerified =
-                    selectedReg.paymentStatus === 'Verified' && selectedReg.registrationStatus === 'Approved';
+                  const regView = resolveRegistrationEmailView(selectedReg, emailLogMap);
+                  const {
+                    doneEventId: doneId,
+                    confEventId: confId,
+                    doneStatus,
+                    confStatus,
+                    doneSentAt,
+                    confSentAt,
+                    doneError,
+                    confError,
+                    isVerified,
+                    canRetryDone,
+                    canRetryConf,
+                  } = regView;
 
                   return (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -6654,6 +6804,10 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                             className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                               doneStatus === 'Sent'
                                 ? 'bg-emerald-100 text-emerald-800'
+                                : doneStatus === 'Already Sent'
+                                ? 'bg-sky-100 text-sky-800'
+                                : doneStatus === 'Duplicate Suppressed'
+                                ? 'bg-orange-100 text-orange-800'
                                 : doneStatus === 'Failed'
                                 ? 'bg-red-100 text-red-800'
                                 : doneStatus === 'Pending'
@@ -6665,13 +6819,21 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                           </span>
                         </div>
                         <div className="text-[10px] text-slate-500">
-                          {doneLog?.sentAt
-                            ? `Sent: ${new Date(doneLog.sentAt).toLocaleString('en-IN')}`
-                            : doneLog?.error
-                            ? `Error: ${doneLog.error}`
-                            : 'Queued automatically upon submission'}
+                          {doneStatus === 'Sent' && doneSentAt
+                            ? `Sent: ${new Date(doneSentAt).toLocaleString('en-IN')}`
+                            : doneStatus === 'Already Sent'
+                            ? doneSentAt
+                              ? `Already Sent · Original dispatch: ${new Date(doneSentAt).toLocaleString('en-IN')} (no new email sent)`
+                              : 'Already Sent previously (no new email sent)'
+                            : doneStatus === 'Duplicate Suppressed'
+                            ? `Duplicate Suppressed (no new email sent)${doneError ? ` · ${doneError}` : ''}`
+                            : doneError
+                            ? `Error: ${doneError}`
+                            : doneStatus === 'Pending'
+                            ? 'Dispatch in progress...'
+                            : 'Not sent for this registration instance'}
                         </div>
-                        {doneStatus !== 'Sent' && (
+                        {canRetryDone && (
                           <button
                             type="button"
                             disabled={retryingEmailEventId === doneId}
@@ -6685,7 +6847,9 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                             className="px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                           >
                             <RefreshCw className={`w-3 h-3 ${retryingEmailEventId === doneId ? 'animate-spin' : ''}`} />
-                            <span>{doneStatus === 'Failed' ? 'Retry Email' : 'Send Email'}</span>
+                            <span>
+                              {doneStatus === 'Failed' ? 'Retry Email' : 'Send Email'}
+                            </span>
                           </button>
                         )}
                       </div>
@@ -6697,6 +6861,10 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                             className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                               confStatus === 'Sent'
                                 ? 'bg-emerald-100 text-emerald-800'
+                                : confStatus === 'Already Sent'
+                                ? 'bg-sky-100 text-sky-800'
+                                : confStatus === 'Duplicate Suppressed'
+                                ? 'bg-orange-100 text-orange-800'
                                 : confStatus === 'Failed'
                                 ? 'bg-red-100 text-red-800'
                                 : confStatus === 'Pending'
@@ -6708,15 +6876,21 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                           </span>
                         </div>
                         <div className="text-[10px] text-slate-500">
-                          {confLog?.sentAt
-                            ? `Sent: ${new Date(confLog.sentAt).toLocaleString('en-IN')}`
-                            : confLog?.error
-                            ? `Error: ${confLog.error}`
+                          {confStatus === 'Sent' && confSentAt
+                            ? `Sent: ${new Date(confSentAt).toLocaleString('en-IN')}`
+                            : confStatus === 'Already Sent'
+                            ? confSentAt
+                              ? `Already Sent · Original dispatch: ${new Date(confSentAt).toLocaleString('en-IN')} (no new email sent)`
+                              : 'Already Sent previously (no new email sent)'
+                            : confStatus === 'Duplicate Suppressed'
+                            ? `Duplicate Suppressed (no new email sent)${confError ? ` · ${confError}` : ''}`
+                            : confError
+                            ? `Error: ${confError}`
                             : isVerified
                             ? 'Eligible for confirmation dispatch'
                             : 'Sent automatically after payment verification'}
                         </div>
-                        {isVerified && confStatus !== 'Sent' && (
+                        {canRetryConf && (
                           <button
                             type="button"
                             disabled={retryingEmailEventId === confId}
@@ -6730,7 +6904,11 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                             className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                           >
                             <RefreshCw className={`w-3 h-3 ${retryingEmailEventId === confId ? 'animate-spin' : ''}`} />
-                            <span>{confStatus === 'Failed' ? 'Retry Email' : 'Send Confirmation Email'}</span>
+                            <span>
+                              {confStatus === 'Failed'
+                                ? 'Retry Email'
+                                : 'Send Confirmation Email'}
+                            </span>
                           </button>
                         )}
                       </div>
@@ -7101,15 +7279,21 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
               {reviewModalSuccess && (
                 <div
                   className={`p-3.5 rounded-xl border flex items-start gap-2.5 ${
-                    reviewModalSuccess.emailStatus === 'Failed'
+                    reviewModalSuccess.emailStatus === 'Failed' ||
+                    reviewModalSuccess.emailStatus === 'Duplicate Suppressed'
                       ? 'bg-amber-50 border-amber-300 text-amber-950'
+                      : reviewModalSuccess.emailStatus === 'Already Sent'
+                      ? 'bg-sky-50 border-sky-300 text-sky-950'
                       : 'bg-emerald-50 border-emerald-300 text-emerald-950'
                   }`}
                 >
                   <CheckCircle2
                     className={`w-4 h-4 shrink-0 mt-0.5 ${
-                      reviewModalSuccess.emailStatus === 'Failed'
+                      reviewModalSuccess.emailStatus === 'Failed' ||
+                      reviewModalSuccess.emailStatus === 'Duplicate Suppressed'
                         ? 'text-amber-600'
+                        : reviewModalSuccess.emailStatus === 'Already Sent'
+                        ? 'text-sky-600'
                         : 'text-emerald-600'
                     }`}
                   />
@@ -7138,12 +7322,18 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                           ? 'PDF Generated'
                           : reviewModalSuccess.pdfStatus === 'Failed'
                           ? 'PDF Failed'
+                          : reviewModalSuccess.pdfStatus === 'Pending'
+                          ? 'PDF Pending'
                           : 'Generating PDF...'}
                       </span>
                       <span
                         className={`px-1.5 py-0.5 rounded font-semibold ${
                           reviewModalSuccess.emailStatus === 'Sent'
                             ? 'bg-emerald-100 text-emerald-800'
+                            : reviewModalSuccess.emailStatus === 'Already Sent'
+                            ? 'bg-sky-100 text-sky-800'
+                            : reviewModalSuccess.emailStatus === 'Duplicate Suppressed'
+                            ? 'bg-orange-100 text-orange-800'
                             : reviewModalSuccess.emailStatus === 'Failed'
                             ? 'bg-red-100 text-red-800'
                             : 'bg-white/80 text-slate-700'
@@ -7151,6 +7341,10 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                       >
                         {reviewModalSuccess.emailStatus === 'Sent'
                           ? 'Email Sent'
+                          : reviewModalSuccess.emailStatus === 'Already Sent'
+                          ? 'Already Sent · No New Email Sent'
+                          : reviewModalSuccess.emailStatus === 'Duplicate Suppressed'
+                          ? 'Duplicate Suppressed · No New Email Sent'
                           : reviewModalSuccess.emailStatus === 'Failed'
                           ? 'Email Failed · Retry Available'
                           : 'Sending Consolidated Email...'}
@@ -7465,12 +7659,16 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                   <span>Abstract Email Notification Status</span>
                 </div>
                 {(() => {
-                  const subId = getAbstractSubmittedEventId(liveSelectedAbs.id);
-                  const accId = getAbstractAcceptedEventId(liveSelectedAbs.id);
-                  const subLog = emailLogMap.get(subId);
-                  const accLog = emailLogMap.get(accId);
-                  const subStatus = normalizeLogStatus(subLog);
-                  const accComm = getConsolidatedAcceptanceCommStatus(liveSelectedAbs, accLog);
+                  const absView = resolveAbstractEmailView(liveSelectedAbs, emailLogMap);
+                  const {
+                    subEventId: subId,
+                    accEventId: accId,
+                    subStatus,
+                    subSentAt,
+                    subError,
+                    canRetrySub,
+                    accComm,
+                  } = absView;
                   const linkedReg = getLinkedRegistrationForAbstract(liveSelectedAbs);
                   const isAccepted = liveSelectedAbs.status === 'Accepted';
 
@@ -7483,6 +7681,10 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                             className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                               subStatus === 'Sent'
                                 ? 'bg-emerald-100 text-emerald-800'
+                                : subStatus === 'Already Sent'
+                                ? 'bg-sky-100 text-sky-800'
+                                : subStatus === 'Duplicate Suppressed'
+                                ? 'bg-orange-100 text-orange-800'
                                 : subStatus === 'Failed'
                                 ? 'bg-red-100 text-red-800'
                                 : subStatus === 'Pending'
@@ -7494,13 +7696,21 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                           </span>
                         </div>
                         <div className="text-[10px] text-slate-500">
-                          {subLog?.sentAt
-                            ? `Sent: ${new Date(subLog.sentAt).toLocaleString('en-IN')}`
-                            : subLog?.error
-                            ? `Error: ${subLog.error}`
-                            : 'Sent automatically upon abstract submission'}
+                          {subStatus === 'Sent' && subSentAt
+                            ? `Sent: ${new Date(subSentAt).toLocaleString('en-IN')}`
+                            : subStatus === 'Already Sent'
+                            ? subSentAt
+                              ? `Already Sent · Original dispatch: ${new Date(subSentAt).toLocaleString('en-IN')} (no new email sent)`
+                              : 'Already Sent previously (no new email sent)'
+                            : subStatus === 'Duplicate Suppressed'
+                            ? `Duplicate Suppressed (no new email sent)${subError ? ` · ${subError}` : ''}`
+                            : subError
+                            ? `Error: ${subError}`
+                            : subStatus === 'Pending'
+                            ? 'Dispatch in progress...'
+                            : 'Not sent for this abstract instance'}
                         </div>
-                        {subStatus !== 'Sent' && (
+                        {canRetrySub && (
                           <button
                             type="button"
                             disabled={retryingEmailEventId === subId}
@@ -7515,7 +7725,9 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                             className="px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                           >
                             <RefreshCw className={`w-3 h-3 ${retryingEmailEventId === subId ? 'animate-spin' : ''}`} />
-                            <span>{subStatus === 'Failed' ? 'Retry Email' : 'Send Email'}</span>
+                            <span>
+                              {subStatus === 'Failed' ? 'Retry Email' : 'Send Email'}
+                            </span>
                           </button>
                         )}
                       </div>
@@ -7543,6 +7755,10 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                               className={`px-2 py-0.5 rounded-full text-[9.5px] font-bold uppercase ${
                                 accComm.emailStatus === 'Email Sent'
                                   ? 'bg-emerald-100 text-emerald-800'
+                                  : accComm.emailStatus === 'Already Sent'
+                                  ? 'bg-sky-100 text-sky-800'
+                                  : accComm.emailStatus === 'Duplicate Suppressed'
+                                  ? 'bg-orange-100 text-orange-800'
                                   : accComm.emailStatus === 'Email Failed'
                                   ? 'bg-red-100 text-red-800'
                                   : accComm.emailStatus === 'Pending'
@@ -7561,8 +7777,16 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                         </div>
                         <div className="text-[10px] text-slate-500 space-y-0.5">
                           <div>
-                            {accLog?.sentAt
-                              ? `Sent: ${new Date(accLog.sentAt).toLocaleString('en-IN')}`
+                            {accComm.emailStatus === 'Email Sent' && accComm.sentAt
+                              ? `Sent: ${new Date(accComm.sentAt).toLocaleString('en-IN')}`
+                              : accComm.emailStatus === 'Already Sent'
+                              ? accComm.sentAt
+                                ? `Already Sent · Original dispatch: ${new Date(accComm.sentAt).toLocaleString('en-IN')} (no new email sent)`
+                                : 'Already Sent previously (no new email sent)'
+                              : accComm.emailStatus === 'Duplicate Suppressed'
+                              ? `Duplicate Suppressed (no new email sent)${
+                                  accComm.errorText ? ` · ${accComm.errorText}` : ''
+                                }`
                               : accComm.errorText
                               ? `Error: ${accComm.errorText}`
                               : isAccepted
@@ -7579,7 +7803,10 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                             </div>
                           )}
                         </div>
-                        {isAccepted && accComm.emailStatus !== 'Email Sent' && (
+                        {isAccepted &&
+                          accComm.emailStatus !== 'Email Sent' &&
+                          accComm.emailStatus !== 'Already Sent' &&
+                          accComm.emailStatus !== 'Duplicate Suppressed' && (
                           <button
                             type="button"
                             disabled={retryingEmailEventId === accId}
@@ -7595,7 +7822,8 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                           >
                             <RefreshCw className={`w-3 h-3 ${retryingEmailEventId === accId ? 'animate-spin' : ''}`} />
                             <span>
-                              {accComm.retryAvailable
+                              {accComm.emailStatus === 'Email Failed' ||
+                              accComm.pdfStatus === 'PDF Failed'
                                 ? 'Retry Acceptance Email'
                                 : 'Send Acceptance Email'}
                             </span>
@@ -8459,33 +8687,38 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                         {liveAllocationModalAbs.allocationCreatedBy || 'org.secy.cp@srmist.edu.in'}
                       </strong>
                     </div>
-                    <div className="sm:col-span-2 pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span className="text-[10px] uppercase text-slate-400 font-semibold block">
-                          Allocation Confirmation Email Status
-                        </span>
-                        <span className="text-slate-600">
-                          {liveAllocationModalAbs.allocationEmailSentAt
-                            ? `Sent on ${new Date(
-                                liveAllocationModalAbs.allocationEmailSentAt
-                              ).toLocaleString('en-IN')}`
-                            : liveAllocationModalAbs.allocationEmailError
-                            ? `Last error: ${liveAllocationModalAbs.allocationEmailError}`
-                            : 'Pending dispatch'}
-                        </span>
-                      </div>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                          liveAllocationModalAbs.allocationEmailStatus === 'Sent'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : liveAllocationModalAbs.allocationEmailStatus === 'Failed'
-                            ? 'bg-red-100 text-red-800'
-                            : 'bg-amber-100 text-amber-800'
-                        }`}
-                      >
-                        {liveAllocationModalAbs.allocationEmailStatus || 'Pending'}
-                      </span>
-                    </div>
+                    {(() => {
+                      const allocMailState = resolveAllocationModalEmailState(liveAllocationModalAbs);
+                      return (
+                        <div className="sm:col-span-2 pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <span className="text-[10px] uppercase text-slate-400 font-semibold block">
+                              Allocation Confirmation Email Status
+                            </span>
+                            <span className="text-slate-600">
+                              {formatAllocationModalEmailDescription(allocMailState)}
+                            </span>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                              allocMailState.status === 'Sent'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : allocMailState.status === 'Already Sent'
+                                ? 'bg-sky-100 text-sky-800'
+                                : allocMailState.status === 'Duplicate Suppressed'
+                                ? 'bg-orange-100 text-orange-800'
+                                : allocMailState.status === 'Failed'
+                                ? 'bg-red-100 text-red-800'
+                                : allocMailState.status === 'Not Sent'
+                                ? 'bg-slate-100 text-slate-600'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {allocMailState.status}
+                          </span>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* Explicit 4 Action Controls */}
@@ -8530,22 +8763,38 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                       <span>Download Allocation PDF</span>
                     </button>
 
-                    <button
-                      type="button"
-                      disabled={allocationConfirming || allocationEmailSending}
-                      onClick={() => handleResendAllocationEmail(liveAllocationModalAbs)}
-                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      <Mail className="w-3.5 h-3.5" />
-                      <span>
-                        {allocationEmailSending
-                          ? 'Sending Email...'
-                          : Array.isArray(liveAllocationModalAbs.allocationHistory) &&
-                            liveAllocationModalAbs.allocationHistory.length > 1
-                          ? 'Resend Allocation Email'
-                          : 'Retry / Send Acceptance Email'}
-                      </span>
-                    </button>
+                    {(() => {
+                      const allocMailState = resolveAllocationModalEmailState(liveAllocationModalAbs);
+                      const isPostApprovalCategoryCorrection =
+                        Array.isArray(liveAllocationModalAbs.allocationHistory) &&
+                        liveAllocationModalAbs.allocationHistory.length > 1;
+                      const canTriggerAllocationMail =
+                        allocMailState.status !== 'Already Sent' &&
+                        allocMailState.status !== 'Duplicate Suppressed' &&
+                        (isPostApprovalCategoryCorrection || allocMailState.status !== 'Sent');
+                      if (!canTriggerAllocationMail) return null;
+                      return (
+                        <button
+                          type="button"
+                          disabled={allocationConfirming || allocationEmailSending}
+                          onClick={() => handleResendAllocationEmail(liveAllocationModalAbs)}
+                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <Mail className="w-3.5 h-3.5" />
+                          <span>
+                            {allocationEmailSending
+                              ? 'Sending Email...'
+                              : isPostApprovalCategoryCorrection
+                              ? allocMailState.status === 'Failed'
+                                ? 'Retry Allocation Email'
+                                : 'Resend Allocation Email'
+                              : allocMailState.status === 'Failed'
+                              ? 'Retry Acceptance Email'
+                              : 'Send Acceptance Email'}
+                          </span>
+                        </button>
+                      );
+                    })()}
 
                     {!allocationConfirmChangeStep && liveAllocationModalAbs.status !== 'Rejected' && (
                       <button
@@ -8796,6 +9045,10 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                                   className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold ${
                                     entry.emailStatus === 'Sent'
                                       ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : (entry.emailStatus as string) === 'Already Sent'
+                                      ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                                      : entry.emailStatus === 'Duplicate Suppressed'
+                                      ? 'bg-orange-50 text-orange-700 border border-orange-200'
                                       : entry.emailStatus === 'Failed'
                                       ? 'bg-red-50 text-red-700 border border-red-200'
                                       : 'bg-amber-50 text-amber-700 border border-amber-200'

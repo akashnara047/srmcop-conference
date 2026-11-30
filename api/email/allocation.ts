@@ -12,11 +12,19 @@ import {
   getFirestoreDocument,
   verifyFirebaseAdminBearerToken,
 } from '../_lib/firebaseServerVerify.ts';
+import {
+  isAllocationEmailEventIdForInstance,
+  normalizeInstanceId,
+  resolveAllocationInstanceIdForRecord,
+  type AllocationIdentityInput,
+} from '../../src/lib/eventIdentity.ts';
 
 interface AllocationEmailRequestBody {
   eventId?: unknown;
   abstractId?: unknown;
   allocationId?: unknown;
+  allocationInstanceId?: unknown;
+  instanceType?: unknown;
   isResend?: unknown;
   attachment?: unknown;
 }
@@ -62,7 +70,7 @@ const TRACK_TITLES: Record<string, string> = {
 const inFlightDispatches = new Map<string, Promise<DispatchOutcome>>();
 const completedDispatches = new Map<
   string,
-  { sentAt: string; recipient: string; cachedAt: number }
+  { sentAt: string | null; recipient: string; cachedAt: number }
 >();
 
 function pruneCompletedCache(): void {
@@ -413,6 +421,7 @@ async function postToAppsScript(params: {
   appsScriptSecret: string;
   action: 'presentation_allocation' | 'abstract_acceptance';
   eventId: string;
+  allocationInstanceId?: string;
   recipient: string;
   builtEmail: ReturnType<typeof buildAllocationConfirmationEmail>;
   attachment: PdfAttachmentPayload;
@@ -426,13 +435,21 @@ async function postToAppsScript(params: {
       token: params.appsScriptSecret,
       action: params.action,
       eventId: params.eventId,
+      ...(params.allocationInstanceId
+        ? { sourceInstanceId: params.allocationInstanceId, instanceType: 'allocation' }
+        : {}),
       to: params.recipient,
       recipient: params.recipient,
       ...(ccRecipient ? { cc: ccRecipient } : {}),
       subject: params.builtEmail.subject,
       htmlBody: params.builtEmail.htmlBody,
       textBody: params.builtEmail.textBody,
-      data: params.builtEmail.structuredData,
+      data: {
+        ...params.builtEmail.structuredData,
+        ...(params.allocationInstanceId
+          ? { sourceInstanceId: params.allocationInstanceId, allocationInstanceId: params.allocationInstanceId }
+          : {}),
+      },
       requiresAttachment: true,
       attachment: {
         filename: params.attachment.filename,
@@ -483,6 +500,7 @@ async function dispatchAllocationToAppsScript(params: {
   appsScriptUrl: string;
   appsScriptSecret: string;
   eventId: string;
+  allocationInstanceId?: string;
   recipient: string;
   builtEmail: ReturnType<typeof buildAllocationConfirmationEmail>;
   attachment: PdfAttachmentPayload;
@@ -539,16 +557,24 @@ async function dispatchAllocationToAppsScript(params: {
       };
     }
 
+    const upstreamStatus =
+      typeof parsedPayload.status === 'string' ? parsedPayload.status.trim().toUpperCase() : '';
     const duplicateReported =
+      upstreamStatus === 'DUPLICATE_SUPPRESSED' ||
       parsedPayload.duplicate === true ||
       parsedPayload.alreadySent === true ||
       parsedPayload.duplicatePrevented === true;
 
-    if (parsedPayload.success !== true) {
+    if (parsedPayload.success !== true || upstreamStatus === 'FAILED') {
       return {
         statusCode: 502,
         body: {
           success: false,
+          status: 'FAILED',
+          outcome: 'FAILED',
+          newlySent: false,
+          mailAppSent: false,
+          sentAt: null,
           eventId: params.eventId,
           error: sanitizeErrorMessage(
             parsedPayload.error || parsedPayload.message,
@@ -563,28 +589,68 @@ async function dispatchAllocationToAppsScript(params: {
     const upstreamAttachmentCount =
       typeof parsedPayload.attachmentCount === 'number' ? parsedPayload.attachmentCount : 0;
     const upstreamMailAppSent = parsedPayload.mailAppSent === true;
+    const rawUpstreamSentAt =
+      typeof parsedPayload.sentAt === 'string' && parsedPayload.sentAt.trim()
+        ? parsedPayload.sentAt.trim()
+        : null;
+    const resolvedCc =
+      typeof parsedPayload.cc === 'string' && parsedPayload.cc.trim()
+        ? parsedPayload.cc.trim()
+        : resolveEmailCcRecipient(params.recipient);
+    const serviceName =
+      typeof parsedPayload.service === 'string' && parsedPayload.service.trim()
+        ? parsedPayload.service.trim()
+        : 'SRMCOP Conference Email Service';
+
+    if (duplicateReported) {
+      return {
+        statusCode: 200,
+        body: {
+          success: true,
+          eventId: params.eventId,
+          eventType: 'presentation_allocation',
+          ...(params.allocationInstanceId
+            ? { allocationInstanceId: params.allocationInstanceId, instanceType: 'allocation' }
+            : {}),
+          recipient: params.recipient,
+          cc: resolvedCc || null,
+          subject: params.builtEmail.subject,
+          status: 'DUPLICATE_SUPPRESSED',
+          outcome: 'DUPLICATE_SUPPRESSED',
+          newlySent: false,
+          mailAppSent: false,
+          sentAt: null,
+          historicalSentAt: rawUpstreamSentAt,
+          duplicatePrevented: true,
+          alreadySent: true,
+          service: serviceName,
+          attachmentFilename: params.attachment.filename,
+        },
+      };
+    }
 
     if (
-      !duplicateReported &&
-      (!upstreamAttachmentReceived ||
-        !upstreamBlobCreated ||
-        upstreamAttachmentCount < 1 ||
-        !upstreamMailAppSent)
+      !upstreamAttachmentReceived ||
+      !upstreamBlobCreated ||
+      upstreamAttachmentCount < 1 ||
+      !upstreamMailAppSent
     ) {
       return {
         statusCode: 502,
         body: {
           success: false,
+          status: 'FAILED',
+          outcome: 'FAILED',
+          newlySent: false,
+          mailAppSent: false,
+          sentAt: null,
           eventId: params.eventId,
           error: 'Google Apps Script did not confirm PDF attachment delivery.',
         },
       };
     }
 
-    const sentAt =
-      typeof parsedPayload.sentAt === 'string' && parsedPayload.sentAt.trim()
-        ? parsedPayload.sentAt.trim()
-        : new Date().toISOString();
+    const sentAt = rawUpstreamSentAt;
 
     completedDispatches.set(params.eventId, {
       sentAt,
@@ -598,20 +664,21 @@ async function dispatchAllocationToAppsScript(params: {
         success: true,
         eventId: params.eventId,
         eventType: 'presentation_allocation',
+        ...(params.allocationInstanceId
+          ? { allocationInstanceId: params.allocationInstanceId, instanceType: 'allocation' }
+          : {}),
         recipient: params.recipient,
-        cc:
-          typeof parsedPayload.cc === 'string' && parsedPayload.cc.trim()
-            ? parsedPayload.cc.trim()
-            : resolveEmailCcRecipient(params.recipient),
+        cc: resolvedCc || null,
         subject: params.builtEmail.subject,
-        status: 'Sent',
+        status: 'SENT',
+        outcome: 'SENT',
+        newlySent: true,
+        mailAppSent: true,
         sentAt,
-        duplicatePrevented: duplicateReported,
-        alreadySent: duplicateReported,
-        service:
-          typeof parsedPayload.service === 'string' && parsedPayload.service.trim()
-            ? parsedPayload.service.trim()
-            : 'SRMCOP Conference Email Service',
+        historicalSentAt: sentAt,
+        duplicatePrevented: false,
+        alreadySent: false,
+        service: serviceName,
         attachmentFilename: params.attachment.filename,
       },
     };
@@ -621,6 +688,11 @@ async function dispatchAllocationToAppsScript(params: {
         statusCode: 504,
         body: {
           success: false,
+          status: 'FAILED',
+          outcome: 'FAILED',
+          newlySent: false,
+          mailAppSent: false,
+          sentAt: null,
           eventId: params.eventId,
           error: 'Request to Google Apps Script email service timed out.',
         },
@@ -630,6 +702,11 @@ async function dispatchAllocationToAppsScript(params: {
       statusCode: 503,
       body: {
         success: false,
+        status: 'FAILED',
+        outcome: 'FAILED',
+        newlySent: false,
+        mailAppSent: false,
+        sentAt: null,
         eventId: params.eventId,
         error: 'Google Apps Script email service is currently unavailable.',
       },
@@ -747,10 +824,44 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const allocationStatus = String(absDoc.allocationStatus || '').trim();
   const activeAllocationId = String(absDoc.presentationAllocationId || '').trim();
   const activeCategory = String(absDoc.officialAllocationCategory || '').trim();
+  const activeAllocationInstanceId = resolveAllocationInstanceIdForRecord(
+    absDoc as AllocationIdentityInput,
+    activeAllocationId
+  );
+  const rawInstanceType =
+    typeof body.instanceType === 'string' ? body.instanceType.trim().toLowerCase() : '';
+  if (rawInstanceType && rawInstanceType !== 'allocation') {
+    sendJson(res, 400, {
+      success: false,
+      status: 'FAILED',
+      outcome: 'FAILED',
+      eventId,
+      error: 'instanceType must be allocation for presentation allocation emails.',
+    });
+    return;
+  }
+
+  const rawRequestedInstanceId =
+    typeof body.allocationInstanceId === 'string' ? body.allocationInstanceId.trim() : '';
+  const requestedAllocationInstanceId = rawRequestedInstanceId
+    ? normalizeInstanceId(rawRequestedInstanceId)
+    : '';
+  if (rawRequestedInstanceId && !requestedAllocationInstanceId) {
+    sendJson(res, 400, {
+      success: false,
+      status: 'FAILED',
+      outcome: 'FAILED',
+      eventId,
+      error: 'Invalid allocationInstanceId format.',
+    });
+    return;
+  }
 
   if (allocationStatus !== 'Active' || !activeAllocationId || !activeCategory) {
     sendJson(res, 409, {
       success: false,
+      status: 'FAILED',
+      outcome: 'FAILED',
       eventId,
       error: 'Abstract does not have an Active official presentation allocation persisted.',
     });
@@ -760,8 +871,44 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   if (requestedAllocationId && requestedAllocationId !== activeAllocationId) {
     sendJson(res, 409, {
       success: false,
+      status: 'FAILED',
+      outcome: 'FAILED',
       eventId,
       error: `Requested allocationId (${requestedAllocationId}) does not match active allocation (${activeAllocationId}).`,
+    });
+    return;
+  }
+
+  if (requestedAllocationInstanceId) {
+    if (!activeAllocationInstanceId) {
+      sendJson(res, 409, {
+        success: false,
+        status: 'FAILED',
+        outcome: 'FAILED',
+        eventId,
+        error: 'Active allocation does not carry an allocationInstanceId.',
+      });
+      return;
+    }
+    if (requestedAllocationInstanceId !== activeAllocationInstanceId) {
+      sendJson(res, 409, {
+        success: false,
+        status: 'FAILED',
+        outcome: 'FAILED',
+        eventId,
+        error: 'Requested allocationInstanceId does not match the active presentation allocation instance.',
+      });
+      return;
+    }
+  }
+
+  if (!isAllocationEmailEventIdForInstance(eventId, activeAllocationId, activeAllocationInstanceId)) {
+    sendJson(res, 400, {
+      success: false,
+      status: 'FAILED',
+      outcome: 'FAILED',
+      eventId,
+      error: 'eventId does not match the canonical presentation allocation event identifier.',
     });
     return;
   }
@@ -771,6 +918,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   if (!recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
     sendJson(res, 400, {
       success: false,
+      status: 'FAILED',
+      outcome: 'FAILED',
       eventId,
       error: 'Abstract does not contain a valid presenting author email address.',
     });
@@ -786,10 +935,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       success: true,
       eventId,
       eventType: 'presentation_allocation',
+      ...(activeAllocationInstanceId
+        ? { allocationInstanceId: activeAllocationInstanceId, instanceType: 'allocation' }
+        : {}),
       recipient: cachedSent.recipient,
       subject: builtEmail.subject,
-      status: 'Sent',
-      sentAt: cachedSent.sentAt,
+      status: 'DUPLICATE_SUPPRESSED',
+      outcome: 'DUPLICATE_SUPPRESSED',
+      newlySent: false,
+      mailAppSent: false,
+      sentAt: null,
+      historicalSentAt: cachedSent.sentAt,
       alreadySent: true,
       duplicatePrevented: true,
       service: 'SRMCOP Conference Email Service',
@@ -803,6 +959,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       appsScriptUrl: appsScriptConfig.url,
       appsScriptSecret: appsScriptConfig.secret,
       eventId,
+      ...(activeAllocationInstanceId ? { allocationInstanceId: activeAllocationInstanceId } : {}),
       recipient,
       builtEmail,
       attachment: validatedAttachment,

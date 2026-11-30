@@ -194,3 +194,151 @@ export function sanitizeErrorMessage(err: unknown, fallback: string): string {
   }
   return safe.slice(0, 400);
 }
+
+/**
+ * Single clearly documented source of truth for the expected Google Apps Script
+ * Web App version deployed behind Vercel `/api/email/*`.
+ * Can be overridden in server environments via `EXPECTED_APPS_SCRIPT_VERSION`.
+ */
+export const DEFAULT_EXPECTED_APPS_SCRIPT_VERSION = '2027.6-instance-idempotency';
+
+export function getExpectedAppsScriptVersion(): string {
+  const configured = (process.env.EXPECTED_APPS_SCRIPT_VERSION || '').trim();
+  return configured || DEFAULT_EXPECTED_APPS_SCRIPT_VERSION;
+}
+
+/**
+ * Returns a redacted representation of the configured Apps Script endpoint URL,
+ * never exposing deployment IDs, query tokens, or secret values.
+ */
+export function describeAppsScriptEndpointSafely(rawUrl?: string | null): string {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!trimmed) {
+    return 'Not configured (GOOGLE_APPS_SCRIPT_URL unset)';
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') {
+      return `Invalid protocol (${parsed.protocol}) [REDACTED]`;
+    }
+    if (parsed.hostname === 'script.google.com') {
+      const hasExecSuffix = parsed.pathname.endsWith('/exec');
+      return hasExecSuffix
+        ? 'https://script.google.com/macros/s/[REDACTED]/exec'
+        : 'https://script.google.com/[REDACTED]';
+    }
+    return `${parsed.origin}/[REDACTED]`;
+  } catch {
+    return 'Invalid endpoint URL [REDACTED]';
+  }
+}
+
+export function extractAppsScriptFixtureVersion(source: string): string | null {
+  if (!source || typeof source !== 'string') return null;
+  const match = source.match(/\b(?:var|let|const)\s+SCRIPT_VERSION\s*=\s*(['"])([^'"]+)\1/);
+  return match && match[2].trim() ? match[2].trim() : null;
+}
+
+export type AppsScriptLiveVersionStatus = 'MATCH' | 'LIVE VERSION MISMATCH' | 'UNKNOWN';
+export type AppsScriptFixtureVersionStatus = 'MATCH' | 'FIXTURE MISMATCH' | 'UNKNOWN';
+export type AppsScriptVersionDiagnosticStatus =
+  | 'MATCH'
+  | 'FIXTURE MISMATCH'
+  | 'LIVE VERSION MISMATCH'
+  | 'UNKNOWN';
+
+export interface AppsScriptVersionDiagnosticReport {
+  configuredEndpoint: string;
+  expectedVersion: string;
+  liveVersion: string | null;
+  fixtureVersion: string | null;
+  liveStatus: AppsScriptLiveVersionStatus;
+  fixtureStatus: AppsScriptFixtureVersionStatus;
+  status: AppsScriptVersionDiagnosticStatus;
+  diagnosticScope: 'live_and_fixture' | 'live_only' | 'fixture_only' | 'none';
+  summary: string;
+}
+
+export function diagnoseAppsScriptVersion(params: {
+  configuredUrl?: string | null;
+  liveVersion?: string | null;
+  fixtureVersion?: string | null;
+  expectedVersion?: string | null;
+}): AppsScriptVersionDiagnosticReport {
+  const configuredEndpoint = describeAppsScriptEndpointSafely(
+    params.configuredUrl !== undefined ? params.configuredUrl : process.env.GOOGLE_APPS_SCRIPT_URL
+  );
+  const expectedVersion =
+    (typeof params.expectedVersion === 'string' && params.expectedVersion.trim()) ||
+    getExpectedAppsScriptVersion();
+  const liveVersion =
+    typeof params.liveVersion === 'string' && params.liveVersion.trim()
+      ? params.liveVersion.trim()
+      : null;
+  const fixtureVersion =
+    typeof params.fixtureVersion === 'string' && params.fixtureVersion.trim()
+      ? params.fixtureVersion.trim()
+      : null;
+
+  const liveStatus: AppsScriptLiveVersionStatus = !liveVersion
+    ? 'UNKNOWN'
+    : liveVersion === expectedVersion
+    ? 'MATCH'
+    : 'LIVE VERSION MISMATCH';
+
+  const fixtureStatus: AppsScriptFixtureVersionStatus = !fixtureVersion
+    ? 'UNKNOWN'
+    : fixtureVersion === expectedVersion
+    ? 'MATCH'
+    : 'FIXTURE MISMATCH';
+
+  const diagnosticScope: AppsScriptVersionDiagnosticReport['diagnosticScope'] =
+    liveVersion && fixtureVersion
+      ? 'live_and_fixture'
+      : liveVersion
+      ? 'live_only'
+      : fixtureVersion
+      ? 'fixture_only'
+      : 'none';
+
+  // Never report MATCH unless liveVersion was actually retrieved and equals expectedVersion
+  // (and any inspected fixture also matches expectedVersion).
+  let status: AppsScriptVersionDiagnosticStatus;
+  if (liveStatus === 'LIVE VERSION MISMATCH') {
+    status = 'LIVE VERSION MISMATCH';
+  } else if (fixtureStatus === 'FIXTURE MISMATCH') {
+    status = 'FIXTURE MISMATCH';
+  } else if (liveStatus === 'MATCH') {
+    status = 'MATCH';
+  } else {
+    status = 'UNKNOWN';
+  }
+
+  let summary: string;
+  if (status === 'LIVE VERSION MISMATCH') {
+    summary = `Deployed Apps Script version "${liveVersion}" differs from expected version "${expectedVersion}".`;
+  } else if (status === 'FIXTURE MISMATCH') {
+    summary = `Repository fixture version "${fixtureVersion}" differs from expected version "${expectedVersion}"${
+      liveVersion ? ` (live version: "${liveVersion}")` : ' (live version not retrieved)'
+    }.`;
+  } else if (status === 'MATCH') {
+    summary = `Live Apps Script version "${liveVersion}" matches expected version "${expectedVersion}".`;
+  } else {
+    summary = fixtureVersion
+      ? `Live Apps Script version could not be retrieved (UNKNOWN); repository fixture is "${fixtureVersion}" vs expected "${expectedVersion}".`
+      : `Apps Script version could not be retrieved or identified (expected "${expectedVersion}").`;
+  }
+
+  return {
+    configuredEndpoint,
+    expectedVersion,
+    liveVersion,
+    fixtureVersion,
+    liveStatus,
+    fixtureStatus,
+    status,
+    diagnosticScope,
+    summary,
+  };
+}
+

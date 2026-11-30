@@ -6,6 +6,7 @@ import type {
   AllocationHistoryEntry,
   OfficialAllocationCategory,
 } from './managementService';
+import { generateAllocationInstanceId } from './eventIdentity';
 
 export const OFFICIAL_ALLOCATION_CATEGORIES: readonly OfficialAllocationCategory[] = [
   'Oral Presentation',
@@ -88,6 +89,7 @@ export interface ConfirmAllocationParams {
 
 export interface ConfirmAllocationResult {
   allocationId: string;
+  allocationInstanceId: string;
   category: OfficialAllocationCategory;
   isCategoryChange: boolean;
   previousAllocationId: string | null;
@@ -106,6 +108,7 @@ export interface ApproveAndAllocateParams {
 
 export interface ApproveAndAllocateResult {
   allocationId: string;
+  allocationInstanceId: string;
   category: OfficialAllocationCategory;
   approvedAt: string;
   approvedBy: string;
@@ -137,6 +140,7 @@ async function executeUnifiedAllocationTransaction(
   params: InternalAllocationTransactionParams
 ): Promise<{
   allocationId: string;
+  allocationInstanceId: string;
   category: OfficialAllocationCategory;
   isCategoryChange: boolean;
   previousAllocationId: string | null;
@@ -171,6 +175,8 @@ async function executeUnifiedAllocationTransaction(
   const spec = ALLOCATION_COUNTER_MAP[category];
   const abstractRef = doc(db, 'abstractSubmissions', abstractId);
   const counterRef = doc(db, 'systemCounters', spec.counterId);
+  // Generate immutable allocation instance ID once outside transaction retries
+  const allocationInstanceId = generateAllocationInstanceId();
 
   try {
     return await runTransaction(db, async (transaction) => {
@@ -259,6 +265,7 @@ async function executeUnifiedAllocationTransaction(
 
       const newHistoryEntry: AllocationHistoryEntry = {
         allocationId: newAllocationId,
+        allocationInstanceId,
         category,
         status: 'Active',
         allocatedAt: timestamp,
@@ -302,6 +309,7 @@ async function executeUnifiedAllocationTransaction(
         ...approvalFields,
         officialAllocationCategory: category,
         presentationAllocationId: newAllocationId,
+        allocationInstanceId,
         allocationStatus: 'Active' as const,
         allocationCreatedAt: timestamp,
         allocationCreatedBy: adminEmail,
@@ -354,6 +362,7 @@ async function executeUnifiedAllocationTransaction(
 
       return {
         allocationId: newAllocationId,
+        allocationInstanceId,
         category,
         isCategoryChange: params.mode === 'change_allocation' && hasExistingActive,
         previousAllocationId,
@@ -403,6 +412,7 @@ export async function approveAndAllocateAbstract(
 
   return {
     allocationId: res.allocationId,
+    allocationInstanceId: res.allocationInstanceId,
     category: res.category,
     approvedAt: res.timestamp,
     approvedBy: res.adminEmail,
@@ -430,6 +440,7 @@ export async function confirmOfficialPresentationAllocation(
 
   return {
     allocationId: res.allocationId,
+    allocationInstanceId: res.allocationInstanceId,
     category: res.category,
     isCategoryChange: res.isCategoryChange,
     previousAllocationId: res.previousAllocationId,
@@ -440,12 +451,7 @@ export async function confirmOfficialPresentationAllocation(
   };
 }
 
-/**
- * Updates allocation email delivery tracking on the abstract document and its matching
- * Active entry in `allocationHistory` without altering allocation IDs or sequences.
- */
-export async function updateAllocationEmailTracking(params: {
-  abstractId: string;
+export function buildAllocationEmailTrackingPatch(params: {
   allocationId: string;
   status: AllocationEmailStatus;
   sentAt?: string | null;
@@ -453,9 +459,9 @@ export async function updateAllocationEmailTracking(params: {
   incrementAttempt?: boolean;
   existingHistory?: AllocationHistoryEntry[];
   currentAttempts?: number;
-}): Promise<void> {
-  const abstractRef = doc(db, 'abstractSubmissions', params.abstractId);
-  const now = new Date().toISOString();
+  now?: string;
+}): Record<string, unknown> {
+  const now = params.now || new Date().toISOString();
 
   const nextHistory = Array.isArray(params.existingHistory)
     ? params.existingHistory.map((entry) => {
@@ -463,7 +469,10 @@ export async function updateAllocationEmailTracking(params: {
           return {
             ...entry,
             emailStatus: params.status,
-            emailSentAt: params.sentAt ?? entry.emailSentAt ?? null,
+            emailSentAt:
+              params.status === 'Sent'
+                ? params.sentAt ?? null
+                : params.sentAt ?? entry.emailSentAt ?? null,
             emailError: params.error ?? null,
           };
         }
@@ -486,5 +495,24 @@ export async function updateAllocationEmailTracking(params: {
     patch.allocationHistory = nextHistory;
   }
 
+  return patch;
+}
+
+/**
+ * Updates allocation email delivery tracking on the abstract document and its matching
+ * Active entry in `allocationHistory` without altering allocation IDs or sequences.
+ */
+export async function updateAllocationEmailTracking(params: {
+  abstractId: string;
+  allocationId: string;
+  status: AllocationEmailStatus;
+  sentAt?: string | null;
+  error?: string | null;
+  incrementAttempt?: boolean;
+  existingHistory?: AllocationHistoryEntry[];
+  currentAttempts?: number;
+}): Promise<void> {
+  const abstractRef = doc(db, 'abstractSubmissions', params.abstractId);
+  const patch = buildAllocationEmailTrackingPatch(params);
   await updateDoc(abstractRef, patch);
 }

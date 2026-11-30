@@ -5,11 +5,20 @@ import {
   isAbstractOfficiallyAllocated,
   updateAllocationEmailTracking,
 } from './presentationAllocationService';
+import {
+  buildAllocationEmailEventIdCanonical,
+  resolveAllocationInstanceIdForRecord,
+  type AllocationIdentityInput,
+} from './eventIdentity';
 
 export interface AllocationEmailResult {
   success: boolean;
+  status: 'SENT' | 'DUPLICATE_SUPPRESSED' | 'FAILED';
+  outcome: 'SENT' | 'DUPLICATE_SUPPRESSED' | 'FAILED';
+  newlySent: boolean;
   eventId: string;
   sentAt: string | null;
+  historicalSentAt?: string | null;
   duplicatePrevented?: boolean;
   error?: string | null;
 }
@@ -27,13 +36,140 @@ function sanitizeClientError(err: unknown, fallback: string): string {
 }
 
 export function buildAllocationEmailEventId(
-  allocationId: string,
-  attemptNumber = 1
+  allocationIdOrRecord: string | AllocationIdentityInput,
+  attemptNumber = 1,
+  allocationInstanceId?: string | null
 ): string {
-  const cleanAlloc = allocationId.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
-  return attemptNumber <= 1
-    ? `EMAIL_PRES_ALLOC_${cleanAlloc}_1`
-    : `EMAIL_PRES_ALLOC_${cleanAlloc}_R${attemptNumber}`;
+  return buildAllocationEmailEventIdCanonical(
+    allocationIdOrRecord,
+    attemptNumber,
+    allocationInstanceId
+  );
+}
+
+export function classifyAllocationEmailApiResponse(params: {
+  responseOk: boolean;
+  httpStatus: number;
+  eventId: string;
+  data: Record<string, unknown>;
+}): AllocationEmailResult {
+  const { responseOk, httpStatus, eventId, data } = params;
+  const rawStatus =
+    typeof data.status === 'string' ? data.status.trim().toUpperCase() : '';
+  const rawOutcome =
+    typeof data.outcome === 'string' ? data.outcome.trim().toUpperCase() : '';
+
+  if (
+    !responseOk ||
+    data.success !== true ||
+    rawStatus === 'FAILED' ||
+    rawOutcome === 'FAILED'
+  ) {
+    return {
+      success: false,
+      status: 'FAILED',
+      outcome: 'FAILED',
+      newlySent: false,
+      eventId,
+      sentAt: null,
+      historicalSentAt: null,
+      duplicatePrevented: false,
+      error: sanitizeClientError(
+        data.error || data.message || `Email service returned HTTP ${httpStatus}`,
+        'Failed to send Official Presentation Allocation Confirmation email.'
+      ),
+    };
+  }
+
+  const isDuplicateSuppressed =
+    rawStatus === 'DUPLICATE_SUPPRESSED' ||
+    rawOutcome === 'DUPLICATE_SUPPRESSED' ||
+    rawStatus === 'ALREADY SENT' ||
+    rawStatus === 'ALREADY_SENT' ||
+    rawOutcome === 'ALREADY SENT' ||
+    rawOutcome === 'ALREADY_SENT' ||
+    data.duplicatePrevented === true ||
+    data.alreadySent === true ||
+    data.duplicate === true ||
+    data.newlySent === false ||
+    data.mailAppSent === false;
+
+  if (isDuplicateSuppressed) {
+    const historicalSentAt =
+      typeof data.historicalSentAt === 'string' && data.historicalSentAt.trim()
+        ? data.historicalSentAt.trim()
+        : typeof data.sentAt === 'string' && data.sentAt.trim()
+        ? data.sentAt.trim()
+        : null;
+    const parsedHistMs = historicalSentAt ? Date.parse(historicalSentAt) : NaN;
+    return {
+      success: true,
+      status: 'DUPLICATE_SUPPRESSED',
+      outcome: 'DUPLICATE_SUPPRESSED',
+      newlySent: false,
+      eventId,
+      sentAt: null,
+      historicalSentAt,
+      duplicatePrevented: true,
+      error: historicalSentAt
+        ? `Duplicate suppressed by email service (earlier dispatch at ${
+            Number.isFinite(parsedHistMs)
+              ? new Date(parsedHistMs).toLocaleString('en-IN')
+              : historicalSentAt
+          }). No new email sent.`
+        : 'Duplicate suppressed by email service. No new email sent.',
+    };
+  }
+
+  const hasExplicitSentStatus = rawStatus === 'SENT' || rawOutcome === 'SENT';
+  const hasConflictingStatusOrOutcome =
+    (rawStatus !== '' && rawStatus !== 'SENT') ||
+    (rawOutcome !== '' && rawOutcome !== 'SENT');
+  const isConfirmedFreshSend =
+    hasExplicitSentStatus &&
+    !hasConflictingStatusOrOutcome &&
+    data.newlySent === true &&
+    data.mailAppSent === true;
+
+  if (!isConfirmedFreshSend) {
+    return {
+      success: false,
+      status: 'FAILED',
+      outcome: 'FAILED',
+      newlySent: false,
+      eventId,
+      sentAt: null,
+      historicalSentAt: null,
+      duplicatePrevented: false,
+      error: sanitizeClientError(
+        data.error ||
+          data.message ||
+          `Allocation email service did not confirm a fresh MailApp dispatch (status=${
+            rawStatus || 'missing'
+          }, outcome=${rawOutcome || 'missing'}, newlySent=${String(
+            data.newlySent ?? 'missing'
+          )}, mailAppSent=${String(data.mailAppSent ?? 'missing')}).`,
+        'Allocation email service did not confirm fresh dispatch.'
+      ),
+    };
+  }
+
+  const confirmedSentAt =
+    typeof data.sentAt === 'string' && data.sentAt.trim()
+      ? data.sentAt.trim()
+      : null;
+
+  return {
+    success: true,
+    status: 'SENT',
+    outcome: 'SENT',
+    newlySent: true,
+    eventId,
+    sentAt: confirmedSentAt,
+    historicalSentAt: confirmedSentAt,
+    duplicatePrevented: false,
+    error: null,
+  };
 }
 
 /**
@@ -53,6 +189,9 @@ export async function sendOfficialPresentationAllocationEmail(params: {
   if (!isAbstractOfficiallyAllocated(abstract)) {
     return {
       success: false,
+      status: 'FAILED',
+      outcome: 'FAILED',
+      newlySent: false,
       eventId: '',
       sentAt: null,
       error:
@@ -61,7 +200,10 @@ export async function sendOfficialPresentationAllocationEmail(params: {
   }
 
   const allocationId = (abstract.presentationAllocationId || '').trim();
-  const dedupeKey = `${abstract.id}:${allocationId}:${isResend ? 'resend' : 'initial'}`;
+  const allocationInstanceId = resolveAllocationInstanceIdForRecord(abstract, allocationId);
+  const dedupeKey = `${abstract.id}:${allocationId}:${allocationInstanceId || 'legacy'}:${
+    isResend ? 'resend' : 'initial'
+  }`;
   const existingFlight = inFlightClientDispatches.get(dedupeKey);
   if (existingFlight) {
     return existingFlight;
@@ -74,13 +216,17 @@ export async function sendOfficialPresentationAllocationEmail(params: {
         ? abstract.allocationEmailAttempts
         : 1;
     const attemptNumber = isResend ? baseAttempts + 1 : 1;
-    const eventId = buildAllocationEmailEventId(allocationId, attemptNumber);
+    const eventId = buildAllocationEmailEventId(allocationId, attemptNumber, allocationInstanceId);
 
     if (!isResend && abstract.allocationEmailStatus === 'Sent') {
       return {
         success: true,
+        status: 'DUPLICATE_SUPPRESSED',
+        outcome: 'DUPLICATE_SUPPRESSED',
+        newlySent: false,
         eventId,
-        sentAt: abstract.allocationEmailSentAt || null,
+        sentAt: null,
+        historicalSentAt: abstract.allocationEmailSentAt || null,
         duplicatePrevented: true,
       };
     }
@@ -116,6 +262,8 @@ export async function sendOfficialPresentationAllocationEmail(params: {
           eventId,
           abstractId: abstract.id,
           allocationId,
+          ...(allocationInstanceId ? { allocationInstanceId } : {}),
+          instanceType: 'allocation',
           isResend,
           attachment,
         }),
@@ -134,46 +282,46 @@ export async function sendOfficialPresentationAllocationEmail(params: {
         }
       }
 
-      if (!response.ok || data.success !== true) {
-        const errMsg = sanitizeClientError(
-          data.error || data.message || `Email service returned HTTP ${response.status}`,
-          'Failed to send Official Presentation Allocation Confirmation email.'
-        );
+      const classified = classifyAllocationEmailApiResponse({
+        responseOk: response.ok,
+        httpStatus: response.status,
+        eventId,
+        data,
+      });
+
+      if (classified.outcome === 'FAILED') {
         await updateAllocationEmailTracking({
           abstractId: abstract.id,
           allocationId,
           status: 'Failed',
-          error: errMsg,
+          error: classified.error || 'Failed to send Official Presentation Allocation Confirmation email.',
           existingHistory: abstract.allocationHistory,
         });
-        return {
-          success: false,
-          eventId,
-          sentAt: null,
-          error: errMsg,
-        };
+        return classified;
       }
 
-      const sentAt =
-        typeof data.sentAt === 'string' && data.sentAt.trim()
-          ? data.sentAt.trim()
-          : new Date().toISOString();
+      if (classified.outcome === 'DUPLICATE_SUPPRESSED') {
+        await updateAllocationEmailTracking({
+          abstractId: abstract.id,
+          allocationId,
+          status: 'Duplicate Suppressed',
+          sentAt: null,
+          error: classified.error || 'Duplicate suppressed by email service.',
+          existingHistory: abstract.allocationHistory,
+        });
+        return classified;
+      }
 
       await updateAllocationEmailTracking({
         abstractId: abstract.id,
         allocationId,
         status: 'Sent',
-        sentAt,
+        sentAt: classified.sentAt,
         error: null,
         existingHistory: abstract.allocationHistory,
       });
 
-      return {
-        success: true,
-        eventId,
-        sentAt,
-        duplicatePrevented: data.duplicatePrevented === true || data.alreadySent === true,
-      };
+      return classified;
     } catch (err) {
       const errMsg = sanitizeClientError(
         err,
@@ -192,6 +340,9 @@ export async function sendOfficialPresentationAllocationEmail(params: {
       }
       return {
         success: false,
+        status: 'FAILED',
+        outcome: 'FAILED',
+        newlySent: false,
         eventId,
         sentAt: null,
         error: errMsg,

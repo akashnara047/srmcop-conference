@@ -51,6 +51,7 @@ import {
   formatAcademicProfileSummary,
 } from '../lib/participantFields';
 import { triggerAbstractSubmittedEmail } from '../lib/emailService';
+import { generateAbstractInstanceId } from '../lib/eventIdentity';
 import {
   CHECKING_ABSTRACT_MESSAGE,
   DUPLICATE_ABSTRACT_CONTENT_MESSAGE,
@@ -620,6 +621,9 @@ export const AbstractsView: React.FC<AbstractsViewProps> = ({
           affiliation: c.affiliation.trim() || affiliation.trim(),
         }));
 
+      // Generate immutable abstract instance ID before atomic submission
+      const abstractInstanceId = generateAbstractInstanceId();
+
       // Allocate sequential Abstract ID: AICONDD-ABS-001, AICONDD-ABS-002...
       const allocatedAbstractId = await submitAbstractWithAtomicId({
         registrationId: regId,
@@ -640,10 +644,12 @@ export const AbstractsView: React.FC<AbstractsViewProps> = ({
         supportingDocumentFile: supportingDocFile,
         supportingDocumentData: supportingDocData || undefined,
         recordType: verifiedRegistration.recordType || 'live',
+        abstractInstanceId,
       });
 
       const submittedRecord: AbstractRecord = {
         id: allocatedAbstractId,
+        abstractInstanceId,
         registrationId: regId,
         registrationDocId: verifiedRegistration.id || regId,
         title: title.trim(),

@@ -13,6 +13,14 @@ import {
   getFirestoreDocument,
   verifyFirebaseAdminBearerToken,
 } from '../_lib/firebaseServerVerify.ts';
+import {
+  buildAbstractAcceptedEventId,
+  buildAbstractSubmittedEventId,
+  buildRegistrationConfirmedEventId,
+  buildRegistrationReceivedEventId,
+  extractInstanceIdFromEventId,
+  normalizeInstanceId,
+} from '../../src/lib/eventIdentity.ts';
 
 export type EmailEventType =
   | 'registration_received'
@@ -40,6 +48,8 @@ interface SendEmailRequestBody {
   registrationId?: unknown;
   regDocId?: unknown;
   abstractId?: unknown;
+  sourceInstanceId?: unknown;
+  instanceType?: unknown;
   isAdminRetry?: unknown;
   testMode?: unknown;
   testRecipient?: unknown;
@@ -1055,6 +1065,8 @@ async function dispatchToAppsScript(params: {
   recipient: string;
   builtEmail: ConferenceEmailBuildResult;
   attachment: PdfAttachmentPayload | null;
+  sourceInstanceId?: string;
+  instanceType?: 'registration' | 'abstract';
 }): Promise<DispatchOutcome> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -1066,12 +1078,17 @@ async function dispatchToAppsScript(params: {
       token: params.appsScriptSecret,
       action: params.eventType,
       eventId: params.eventId,
+      ...(params.sourceInstanceId ? { sourceInstanceId: params.sourceInstanceId } : {}),
+      ...(params.instanceType ? { instanceType: params.instanceType } : {}),
       to: params.recipient,
       ...(ccRecipient ? { cc: ccRecipient } : {}),
       subject: params.builtEmail.subject,
       htmlBody: params.builtEmail.htmlBody,
       textBody: params.builtEmail.textBody,
-      data: params.builtEmail.structuredData,
+      data: {
+        ...params.builtEmail.structuredData,
+        ...(params.sourceInstanceId ? { sourceInstanceId: params.sourceInstanceId } : {}),
+      },
       requiresAttachment: Boolean(params.attachment),
     };
 
@@ -1125,6 +1142,11 @@ async function dispatchToAppsScript(params: {
         statusCode: 502,
         body: {
           success: false,
+          status: 'Failed',
+          outcome: 'FAILED',
+          newlySent: false,
+          mailAppSent: false,
+          sentAt: null,
           eventId: params.eventId,
           error: 'Received an invalid response from the Google Apps Script email service.',
         },
@@ -1137,6 +1159,11 @@ async function dispatchToAppsScript(params: {
         statusCode: 401,
         body: {
           success: false,
+          status: 'Failed',
+          outcome: 'FAILED',
+          newlySent: false,
+          mailAppSent: false,
+          sentAt: null,
           eventId: params.eventId,
           error: 'Authentication failed with the Google Apps Script email service.',
         },
@@ -1149,26 +1176,38 @@ async function dispatchToAppsScript(params: {
         statusCode: 502,
         body: {
           success: false,
+          status: 'Failed',
+          outcome: 'FAILED',
+          newlySent: false,
+          mailAppSent: false,
+          sentAt: null,
           eventId: params.eventId,
           error: `Google Apps Script email service returned HTTP ${upstreamResponse.status}.`,
         },
       };
     }
 
+    const upstreamStatus =
+      typeof parsedPayload.status === 'string' ? parsedPayload.status.trim().toUpperCase() : '';
     const duplicateReported =
+      upstreamStatus === 'DUPLICATE_SUPPRESSED' ||
+      upstreamStatus === 'ALREADY SENT' ||
+      upstreamStatus === 'ALREADY_SENT' ||
       parsedPayload.duplicate === true ||
       parsedPayload.alreadySent === true ||
       parsedPayload.duplicatePrevented === true;
 
     console.info(
-      `[api/email/send] Apps Script response: eventId=${params.eventId}, success=${String(
-        parsedPayload.success
-      )}, attachmentReceived=${String(parsedPayload.attachmentReceived ?? 'n/a')}, blobCreated=${String(
-        parsedPayload.blobCreated ?? 'n/a'
-      )}, attachmentCount=${String(parsedPayload.attachmentCount ?? 'n/a')}, duplicate=${duplicateReported}`
+      `[api/email/send] Apps Script response: eventId=${params.eventId}, status=${
+        upstreamStatus || 'n/a'
+      }, success=${String(parsedPayload.success)}, attachmentReceived=${String(
+        parsedPayload.attachmentReceived ?? 'n/a'
+      )}, blobCreated=${String(parsedPayload.blobCreated ?? 'n/a')}, attachmentCount=${String(
+        parsedPayload.attachmentCount ?? 'n/a'
+      )}, duplicate=${duplicateReported}`
     );
 
-    if (parsedPayload.success !== true) {
+    if (parsedPayload.success !== true || upstreamStatus === 'FAILED') {
       const upstreamError = sanitizeErrorMessage(
         parsedPayload.error || parsedPayload.message,
         'Google Apps Script email service could not send the email.'
@@ -1177,33 +1216,84 @@ async function dispatchToAppsScript(params: {
         statusCode: 502,
         body: {
           success: false,
+          status: 'Failed',
+          outcome: 'FAILED',
+          newlySent: false,
+          mailAppSent: false,
+          sentAt: null,
           eventId: params.eventId,
           error: upstreamError,
         },
       };
     }
 
-    // Require positive upstream confirmation whenever a PDF attachment is required (never accept HTTP 200 alone)
     const upstreamAttachmentReceived = parsedPayload.attachmentReceived === true;
     const upstreamBlobCreated = parsedPayload.blobCreated === true;
     const upstreamAttachmentCount =
       typeof parsedPayload.attachmentCount === 'number' ? parsedPayload.attachmentCount : 0;
     const upstreamMailAppSent = parsedPayload.mailAppSent === true;
+    const rawUpstreamSentAt =
+      typeof parsedPayload.sentAt === 'string' && parsedPayload.sentAt.trim()
+        ? parsedPayload.sentAt.trim()
+        : typeof parsedPayload.historicalSentAt === 'string' && parsedPayload.historicalSentAt.trim()
+        ? parsedPayload.historicalSentAt.trim()
+        : null;
+    const serviceName =
+      typeof parsedPayload.service === 'string' && parsedPayload.service.trim()
+        ? parsedPayload.service.trim()
+        : 'SRMCOP Conference Email Service';
+    const resolvedResponseCc =
+      typeof parsedPayload.cc === 'string' && parsedPayload.cc.trim()
+        ? parsedPayload.cc.trim()
+        : ccRecipient;
 
+    if (duplicateReported) {
+      return {
+        statusCode: 200,
+        body: {
+          success: true,
+          eventId: params.eventId,
+          eventType: params.eventType,
+          ...(params.sourceInstanceId ? { sourceInstanceId: params.sourceInstanceId } : {}),
+          ...(params.instanceType ? { instanceType: params.instanceType } : {}),
+          recipient: params.recipient,
+          cc: resolvedResponseCc || null,
+          subject: params.builtEmail.subject,
+          status: 'Already Sent',
+          outcome: 'DUPLICATE_SUPPRESSED',
+          newlySent: false,
+          mailAppSent: false,
+          sentAt: rawUpstreamSentAt,
+          historicalSentAt: rawUpstreamSentAt,
+          duplicatePrevented: true,
+          alreadySent: true,
+          service: serviceName,
+          attachmentSent: false,
+          attachmentFilename: params.attachment?.filename || null,
+          attachmentCount: upstreamAttachmentCount,
+          attachmentBytes: 0,
+          blobCreated: false,
+        },
+      };
+    }
+
+    // Require positive MailApp + PDF attachment execution proof before marking Sent
     if (
-      params.attachment &&
-      !duplicateReported &&
-      (!upstreamAttachmentReceived ||
-        !upstreamBlobCreated ||
-        upstreamAttachmentCount < 1 ||
-        !upstreamMailAppSent)
+      !upstreamMailAppSent ||
+      (params.attachment &&
+        (!upstreamAttachmentReceived || !upstreamBlobCreated || upstreamAttachmentCount < 1))
     ) {
       return {
         statusCode: 502,
         body: {
           success: false,
+          status: 'Failed',
+          outcome: 'FAILED',
+          newlySent: false,
+          mailAppSent: false,
+          sentAt: null,
           eventId: params.eventId,
-          error: `Google Apps Script did not confirm PDF attachment delivery (attachmentReceived=${String(
+          error: `Google Apps Script did not confirm email/PDF dispatch (attachmentReceived=${String(
             parsedPayload.attachmentReceived ?? 'missing'
           )}, blobCreated=${String(
             parsedPayload.blobCreated ?? 'missing'
@@ -1211,20 +1301,12 @@ async function dispatchToAppsScript(params: {
             parsedPayload.attachmentCount ?? 'missing'
           )}, mailAppSent=${String(
             parsedPayload.mailAppSent ?? 'missing'
-          )}). Deploy the updated docs/google-apps-script/Code.gs as a New Version.`,
+          )}).`,
         },
       };
     }
 
-    const sentAt =
-      typeof parsedPayload.sentAt === 'string' && parsedPayload.sentAt.trim()
-        ? parsedPayload.sentAt.trim()
-        : new Date().toISOString();
-
-    const serviceName =
-      typeof parsedPayload.service === 'string' && parsedPayload.service.trim()
-        ? parsedPayload.service.trim()
-        : 'SRMCOP Conference Email Service';
+    const sentAt = rawUpstreamSentAt || new Date().toISOString();
 
     completedDispatches.set(params.eventId, {
       sentAt,
@@ -1232,26 +1314,27 @@ async function dispatchToAppsScript(params: {
       cachedAt: Date.now(),
     });
 
-    const resolvedResponseCc =
-      typeof parsedPayload.cc === 'string' && parsedPayload.cc.trim()
-        ? parsedPayload.cc.trim()
-        : ccRecipient;
-
     return {
       statusCode: 200,
       body: {
         success: true,
         eventId: params.eventId,
         eventType: params.eventType,
+        ...(params.sourceInstanceId ? { sourceInstanceId: params.sourceInstanceId } : {}),
+        ...(params.instanceType ? { instanceType: params.instanceType } : {}),
         recipient: params.recipient,
         cc: resolvedResponseCc || null,
         subject: params.builtEmail.subject,
         status: 'Sent',
+        outcome: 'SENT',
+        newlySent: true,
+        mailAppSent: true,
         sentAt,
-        duplicatePrevented: duplicateReported,
-        alreadySent: duplicateReported,
+        historicalSentAt: sentAt,
+        duplicatePrevented: false,
+        alreadySent: false,
         service: serviceName,
-        attachmentSent: duplicateReported ? Boolean(params.attachment) : upstreamBlobCreated && upstreamAttachmentCount >= 1,
+        attachmentSent: upstreamBlobCreated && upstreamAttachmentCount >= 1,
         attachmentFilename: params.attachment?.filename || null,
         attachmentCount: upstreamAttachmentCount,
         attachmentBytes:
@@ -1269,6 +1352,11 @@ async function dispatchToAppsScript(params: {
         statusCode: 504,
         body: {
           success: false,
+          status: 'Failed',
+          outcome: 'FAILED',
+          newlySent: false,
+          mailAppSent: false,
+          sentAt: null,
           eventId: params.eventId,
           error: 'Request to Google Apps Script email service timed out.',
         },
@@ -1280,6 +1368,11 @@ async function dispatchToAppsScript(params: {
       statusCode: 503,
       body: {
         success: false,
+        status: 'Failed',
+        outcome: 'FAILED',
+        newlySent: false,
+        mailAppSent: false,
+        sentAt: null,
         eventId: params.eventId,
         error: 'Google Apps Script email service is currently unavailable.',
       },
@@ -1553,7 +1646,48 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   // Verify authoritative Firestore document and workflow invariants
   let recipient = '';
   let expectedEventId = '';
+  let authoritativeInstanceId = '';
+  let authoritativeDocId = '';
+  let authoritativeCreatedAt = '';
+  let instanceType: 'registration' | 'abstract' | undefined;
   let builtEmail: ConferenceEmailBuildResult;
+
+  const rawProvidedInstanceType =
+    typeof body.instanceType === 'string' ? body.instanceType.trim().toLowerCase() : '';
+  if (rawProvidedInstanceType) {
+    const expectedProvidedType =
+      eventType === 'registration_received' || eventType === 'registration_confirmation'
+        ? 'registration'
+        : 'abstract';
+    if (rawProvidedInstanceType !== expectedProvidedType) {
+      sendJson(res, 400, {
+        success: false,
+        status: 'Failed',
+        outcome: 'FAILED',
+        eventId,
+        error: 'instanceType does not match email eventType.',
+      });
+      return;
+    }
+  }
+
+  const rawProvidedSourceInstanceId =
+    typeof body.sourceInstanceId === 'string' ? body.sourceInstanceId.trim() : '';
+  const providedSourceInstanceId = rawProvidedSourceInstanceId
+    ? normalizeInstanceId(rawProvidedSourceInstanceId)
+    : '';
+  if (rawProvidedSourceInstanceId && !providedSourceInstanceId) {
+    sendJson(res, 400, {
+      success: false,
+      status: 'Failed',
+      outcome: 'FAILED',
+      eventId,
+      error: 'Invalid sourceInstanceId format.',
+    });
+    return;
+  }
+
+  const embeddedEventInstanceId = extractInstanceIdFromEventId(eventId) || '';
 
   try {
     if (eventType === 'registration_received' || eventType === 'registration_confirmation') {
@@ -1565,6 +1699,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       if (!lookupDocId || !VALID_ID_REGEX.test(lookupDocId)) {
         sendJson(res, 400, {
           success: false,
+          status: 'Failed',
+          outcome: 'FAILED',
           eventId,
           error: 'Valid registrationId is required.',
         });
@@ -1589,6 +1725,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       if (!regDoc) {
         sendJson(res, 404, {
           success: false,
+          status: 'Failed',
+          outcome: 'FAILED',
           eventId,
           error: `Registration record ${registrationIdRaw || lookupDocId} was not found.`,
         });
@@ -1600,14 +1738,68 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       )
         .trim()
         .toUpperCase();
+      authoritativeDocId = String(regDoc.id || canonicalRegId).trim();
+      authoritativeCreatedAt = typeof regDoc.createdAt === 'string' ? regDoc.createdAt : '';
+      authoritativeInstanceId = normalizeInstanceId(
+        typeof regDoc.registrationInstanceId === 'string' ? regDoc.registrationInstanceId : ''
+      );
+      instanceType = 'registration';
+
+      if (providedSourceInstanceId) {
+        if (!authoritativeInstanceId) {
+          sendJson(res, 400, {
+            success: false,
+            status: 'Failed',
+            outcome: 'FAILED',
+            eventId,
+            error: 'Legacy registration record does not carry a registrationInstanceId.',
+          });
+          return;
+        }
+        if (providedSourceInstanceId !== authoritativeInstanceId) {
+          sendJson(res, 400, {
+            success: false,
+            status: 'Failed',
+            outcome: 'FAILED',
+            eventId,
+            error: 'sourceInstanceId does not match the persisted registration instance identity.',
+          });
+          return;
+        }
+      }
+
+      if (
+        authoritativeInstanceId &&
+        (!embeddedEventInstanceId || embeddedEventInstanceId !== authoritativeInstanceId)
+      ) {
+        sendJson(res, 400, {
+          success: false,
+          status: 'Failed',
+          outcome: 'FAILED',
+          eventId,
+          error: 'eventId must embed the authoritative registrationInstanceId.',
+        });
+        return;
+      }
+
       expectedEventId =
         eventType === 'registration_received'
-          ? `EMAIL_REG_RECEIVED_${canonicalRegId}`
-          : `EMAIL_REG_CONFIRMED_${canonicalRegId}`;
+          ? buildRegistrationReceivedEventId({
+              id: canonicalRegId,
+              registrationId: canonicalRegId,
+              registrationInstanceId: authoritativeInstanceId || null,
+            })
+          : buildRegistrationConfirmedEventId({
+              id: canonicalRegId,
+              registrationId: canonicalRegId,
+              registrationInstanceId: authoritativeInstanceId || null,
+            });
 
       if (eventId !== expectedEventId) {
         sendJson(res, 400, {
           success: false,
+          status: 'Failed',
+          outcome: 'FAILED',
           eventId,
           error: 'eventId does not match the canonical registration email event identifier.',
         });
@@ -1620,6 +1812,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         if (paymentStatus !== 'Verified' || registrationStatus !== 'Approved') {
           sendJson(res, 409, {
             success: false,
+            status: 'Failed',
+            outcome: 'FAILED',
             eventId,
             error:
               'Registration confirmation email cannot be sent before payment verification and registration approval.',
@@ -1639,6 +1833,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       if (!abstractIdRaw || !VALID_ID_REGEX.test(abstractIdRaw)) {
         sendJson(res, 400, {
           success: false,
+          status: 'Failed',
+          outcome: 'FAILED',
           eventId,
           error: 'Valid abstractId is required.',
         });
@@ -1660,6 +1856,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       if (!absDoc) {
         sendJson(res, 404, {
           success: false,
+          status: 'Failed',
+          outcome: 'FAILED',
           eventId,
           error: `Abstract record ${abstractIdRaw} was not found.`,
         });
@@ -1667,14 +1865,66 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
 
       const canonicalAbsId = String(absDoc.id || abstractIdRaw).trim().toUpperCase();
+      authoritativeDocId = canonicalAbsId;
+      authoritativeCreatedAt = typeof absDoc.createdAt === 'string' ? absDoc.createdAt : '';
+      authoritativeInstanceId = normalizeInstanceId(
+        typeof absDoc.abstractInstanceId === 'string' ? absDoc.abstractInstanceId : ''
+      );
+      instanceType = 'abstract';
+
+      if (providedSourceInstanceId) {
+        if (!authoritativeInstanceId) {
+          sendJson(res, 400, {
+            success: false,
+            status: 'Failed',
+            outcome: 'FAILED',
+            eventId,
+            error: 'Legacy abstract record does not carry an abstractInstanceId.',
+          });
+          return;
+        }
+        if (providedSourceInstanceId !== authoritativeInstanceId) {
+          sendJson(res, 400, {
+            success: false,
+            status: 'Failed',
+            outcome: 'FAILED',
+            eventId,
+            error: 'sourceInstanceId does not match the persisted abstract instance identity.',
+          });
+          return;
+        }
+      }
+
+      if (
+        authoritativeInstanceId &&
+        (!embeddedEventInstanceId || embeddedEventInstanceId !== authoritativeInstanceId)
+      ) {
+        sendJson(res, 400, {
+          success: false,
+          status: 'Failed',
+          outcome: 'FAILED',
+          eventId,
+          error: 'eventId must embed the authoritative abstractInstanceId.',
+        });
+        return;
+      }
+
       expectedEventId =
         eventType === 'abstract_confirmation'
-          ? `EMAIL_ABS_SUBMITTED_${canonicalAbsId}`
-          : `EMAIL_ABS_ACCEPTED_${canonicalAbsId}`;
+          ? buildAbstractSubmittedEventId({
+              id: canonicalAbsId,
+              abstractInstanceId: authoritativeInstanceId || null,
+            })
+          : buildAbstractAcceptedEventId({
+              id: canonicalAbsId,
+              abstractInstanceId: authoritativeInstanceId || null,
+            });
 
       if (eventId !== expectedEventId) {
         sendJson(res, 400, {
           success: false,
+          status: 'Failed',
+          outcome: 'FAILED',
           eventId,
           error: 'eventId does not match the canonical abstract email event identifier.',
         });
@@ -1686,6 +1936,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         if (absStatus !== 'Accepted') {
           sendJson(res, 409, {
             success: false,
+            status: 'Failed',
+            outcome: 'FAILED',
             eventId,
             error: 'Abstract acceptance email can only be sent when abstract status is Accepted.',
           });
@@ -1701,6 +1953,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         if (!committedPresentationId || !committedCategory) {
           sendJson(res, 409, {
             success: false,
+            status: 'Failed',
+            outcome: 'FAILED',
             eventId,
             error:
               'Consolidated acceptance email requires an allocated Presentation ID and Presentation Category.',
@@ -1722,6 +1976,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     );
     sendJson(res, 503, {
       success: false,
+      status: 'Failed',
+      outcome: 'FAILED',
       eventId,
       error: 'Unable to verify conference record state from database.',
     });
@@ -1731,6 +1987,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   if (!recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
     sendJson(res, 400, {
       success: false,
+      status: 'Failed',
+      outcome: 'FAILED',
       eventId,
       error: 'Record does not contain a valid recipient email address.',
     });
@@ -1740,20 +1998,51 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   if (adminBearerToken) {
     try {
       const existingLog = await getFirestoreDocument('emailLogs', eventId, adminBearerToken);
-      if (existingLog && existingLog.status === 'Sent') {
-        sendJson(res, 200, {
-          success: true,
-          eventId,
-          eventType,
-          recipient,
-          subject: builtEmail.subject,
-          status: 'Sent',
-          sentAt: existingLog.sentAt || existingLog.lastAttemptedAt || new Date().toISOString(),
-          alreadySent: true,
-          duplicatePrevented: true,
-          service: 'SRMCOP Conference Email Service',
-        });
-        return;
+      if (
+        existingLog &&
+        (existingLog.status === 'Sent' ||
+          existingLog.status === 'Already Sent' ||
+          existingLog.status === 'Delivered')
+      ) {
+        const logRegDocId =
+          typeof existingLog.regDocId === 'string' ? existingLog.regDocId.trim() : '';
+        const logSentAt =
+          typeof existingLog.sentAt === 'string' && existingLog.sentAt.trim()
+            ? existingLog.sentAt.trim()
+            : null;
+        const docIdMismatch =
+          instanceType === 'registration' &&
+          Boolean(logRegDocId) &&
+          Boolean(authoritativeDocId) &&
+          logRegDocId !== authoritativeDocId;
+        const predatesRecord =
+          Boolean(logSentAt) &&
+          Boolean(authoritativeCreatedAt) &&
+          Number.isFinite(Date.parse(logSentAt!)) &&
+          Number.isFinite(Date.parse(authoritativeCreatedAt)) &&
+          Date.parse(logSentAt!) + 60_000 < Date.parse(authoritativeCreatedAt);
+
+        if (!docIdMismatch && !predatesRecord) {
+          sendJson(res, 200, {
+            success: true,
+            eventId,
+            eventType,
+            ...(authoritativeInstanceId ? { sourceInstanceId: authoritativeInstanceId } : {}),
+            ...(instanceType ? { instanceType } : {}),
+            recipient,
+            subject: builtEmail.subject,
+            status: 'Already Sent',
+            outcome: 'DUPLICATE_SUPPRESSED',
+            newlySent: false,
+            mailAppSent: false,
+            sentAt: logSentAt,
+            historicalSentAt: logSentAt,
+            alreadySent: true,
+            duplicatePrevented: true,
+            service: 'SRMCOP Conference Email Service',
+          });
+          return;
+        }
       }
     } catch {
       // Proceed cleanly to in-memory + Apps Script deduplication if log read was unavailable
@@ -1763,14 +2052,24 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   pruneCompletedCache();
   const cachedSent = completedDispatches.get(eventId);
   if (cachedSent) {
+    const originalCachedSentAt =
+      typeof cachedSent.sentAt === 'string' && cachedSent.sentAt.trim()
+        ? cachedSent.sentAt.trim()
+        : null;
     sendJson(res, 200, {
       success: true,
       eventId,
       eventType,
+      ...(authoritativeInstanceId ? { sourceInstanceId: authoritativeInstanceId } : {}),
+      ...(instanceType ? { instanceType } : {}),
       recipient: cachedSent.recipient,
       subject: builtEmail.subject,
-      status: 'Sent',
-      sentAt: cachedSent.sentAt,
+      status: 'Already Sent',
+      outcome: 'DUPLICATE_SUPPRESSED',
+      newlySent: false,
+      mailAppSent: false,
+      sentAt: originalCachedSentAt,
+      historicalSentAt: originalCachedSentAt,
       alreadySent: true,
       duplicatePrevented: true,
       service: 'SRMCOP Conference Email Service',
@@ -1788,6 +2087,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       recipient,
       builtEmail,
       attachment: validatedAttachment,
+      ...(authoritativeInstanceId ? { sourceInstanceId: authoritativeInstanceId } : {}),
+      ...(instanceType ? { instanceType } : {}),
     }).finally(() => {
       inFlightDispatches.delete(eventId);
     });

@@ -7,6 +7,19 @@ import {
   type AbstractRecord,
   type RegistrationRecord,
 } from './managementService';
+import {
+  buildAbstractAcceptedEventId,
+  buildAbstractSubmittedEventId,
+  buildRegistrationConfirmedEventId,
+  buildRegistrationReceivedEventId,
+  extractInstanceIdFromEventId,
+  extractSequentialIdFromEventSuffix,
+  normalizeInstanceId,
+  type AbstractIdentityInput,
+  type RegistrationIdentityInput,
+} from './eventIdentity';
+import { isEmailLogMatchingRecord } from './emailStatusUi';
+export { isEmailLogMatchingRecord };
 
 export type EmailEventType =
   | 'registration_received'
@@ -14,7 +27,19 @@ export type EmailEventType =
   | 'abstract_confirmation'
   | 'abstract_acceptance';
 
-export type EmailLogStatus = 'Pending' | 'Sent' | 'Failed';
+export type EmailLogStatus =
+  | 'Pending'
+  | 'Sent'
+  | 'Already Sent'
+  | 'Duplicate Suppressed'
+  | 'Failed'
+  | 'Not Sent';
+
+export type EmailDispatchOutcome =
+  | 'SENT'
+  | 'DUPLICATE_SUPPRESSED'
+  | 'FAILED'
+  | 'NOT_SENT';
 
 export interface EmailLogRecord {
   id: string;
@@ -47,9 +72,13 @@ export interface EmailDispatchResult {
   eventId: string;
   eventType: EmailEventType;
   status: EmailLogStatus;
+  outcome?: EmailDispatchOutcome;
+  newlySent?: boolean;
   cc?: string | null;
   duplicatePrevented?: boolean;
   sentAt?: string | null;
+  historicalSentAt?: string | null;
+  acceptancePdfStatus?: 'Pending' | 'Generated' | 'Failed';
   error?: string | null;
 }
 
@@ -82,20 +111,28 @@ export function getAbstractAcceptedEmailSubject(presentationId?: string | null):
 const inFlightClientDispatches = new Map<string, Promise<EmailDispatchResult>>();
 const STALE_PENDING_LOCK_MS = 25 * 1000;
 
-export function getRegistrationReceivedEventId(regIdOrDocId: string): string {
-  return `EMAIL_REG_RECEIVED_${regIdOrDocId.trim().toUpperCase()}`;
+export function getRegistrationReceivedEventId(
+  regOrId: string | RegistrationIdentityInput
+): string {
+  return buildRegistrationReceivedEventId(regOrId);
 }
 
-export function getRegistrationConfirmedEventId(regIdOrDocId: string): string {
-  return `EMAIL_REG_CONFIRMED_${regIdOrDocId.trim().toUpperCase()}`;
+export function getRegistrationConfirmedEventId(
+  regOrId: string | RegistrationIdentityInput
+): string {
+  return buildRegistrationConfirmedEventId(regOrId);
 }
 
-export function getAbstractSubmittedEventId(abstractId: string): string {
-  return `EMAIL_ABS_SUBMITTED_${abstractId.trim().toUpperCase()}`;
+export function getAbstractSubmittedEventId(
+  abstractOrId: string | AbstractIdentityInput
+): string {
+  return buildAbstractSubmittedEventId(abstractOrId);
 }
 
-export function getAbstractAcceptedEventId(abstractId: string): string {
-  return `EMAIL_ABS_ACCEPTED_${abstractId.trim().toUpperCase()}`;
+export function getAbstractAcceptedEventId(
+  abstractOrId: string | AbstractIdentityInput
+): string {
+  return buildAbstractAcceptedEventId(abstractOrId);
 }
 
 function sanitizeClientError(err: unknown, fallback: string): string {
@@ -136,6 +173,9 @@ export interface EmailHealthResult {
   service: string | null;
   remainingQuota: number | null;
   version?: string | null;
+  expectedVersion?: string | null;
+  versionStatus?: 'MATCH' | 'LIVE VERSION MISMATCH' | 'UNKNOWN';
+  configuredEndpoint?: string | null;
   attachmentSupported?: boolean;
   presentationAllocationSupported?: boolean;
   supportedActions?: string[];
@@ -178,16 +218,32 @@ export async function checkEmailServiceHealth(): Promise<EmailHealthResult> {
         ok: false,
         service: typeof data.service === 'string' ? data.service : null,
         remainingQuota: null,
+        versionStatus: 'UNKNOWN',
         error: sanitizeClientError(data.error || data.message || fallbackMsg, fallbackMsg),
       };
     }
+
+    const version = typeof data.version === 'string' ? data.version : null;
+    const expectedVersion =
+      typeof data.expectedVersion === 'string' ? data.expectedVersion : null;
+    const versionStatus =
+      data.versionStatus === 'MATCH' ||
+      data.versionStatus === 'LIVE VERSION MISMATCH' ||
+      data.versionStatus === 'UNKNOWN'
+        ? data.versionStatus
+        : 'UNKNOWN';
 
     return {
       ok: true,
       service: typeof data.service === 'string' ? data.service : 'SRMCOP Conference Email Service',
       remainingQuota:
         typeof data.remainingQuota === 'number' ? data.remainingQuota : null,
-      version: typeof data.version === 'string' ? data.version : null,
+      version,
+      expectedVersion,
+      versionStatus,
+      ...(typeof data.configuredEndpoint === 'string'
+        ? { configuredEndpoint: data.configuredEndpoint }
+        : {}),
       ...(typeof data.attachmentSupported === 'boolean'
         ? { attachmentSupported: data.attachmentSupported }
         : {}),
@@ -219,6 +275,7 @@ export async function checkEmailServiceHealth(): Promise<EmailHealthResult> {
       ok: false,
       service: null,
       remainingQuota: null,
+      versionStatus: 'UNKNOWN',
       error: sanitizeClientError(err, 'Unable to reach email health service.'),
     };
   }
@@ -231,19 +288,186 @@ function estimateBase64DecodedBytes(base64?: string): number {
   return Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
 }
 
-async function postToEmailSendApi(params: {
-  payload: Record<string, unknown>;
-  bearerToken?: string;
-}): Promise<{
+export interface ParsedEmailSendApiResult {
   ok: boolean;
+  status: EmailLogStatus;
+  outcome: EmailDispatchOutcome;
+  newlySent: boolean;
   sentAt: string | null;
+  historicalSentAt: string | null;
   cc: string | null;
   duplicatePrevented: boolean;
   service: string | null;
   attachmentCount: number;
   attachmentFilename: string | null;
   error: string | null;
-}> {
+}
+
+export function classifyEmailSendApiResponse(params: {
+  responseOk: boolean;
+  httpStatus: number;
+  data: Record<string, unknown>;
+  expectsAttachment: boolean;
+  fallbackFilename?: string | null;
+}): ParsedEmailSendApiResult {
+  const { responseOk, httpStatus, data, expectsAttachment, fallbackFilename } = params;
+  const rawStatus =
+    typeof data.status === 'string'
+      ? data.status.trim().toUpperCase()
+      : typeof data.outcome === 'string'
+      ? data.outcome.trim().toUpperCase()
+      : '';
+  const rawOutcome =
+    typeof data.outcome === 'string' ? data.outcome.trim().toUpperCase() : '';
+  const reportedAttachmentCount =
+    typeof data.attachmentCount === 'number' ? data.attachmentCount : 0;
+  const confirmedBlobCreated = data.blobCreated === true;
+  const confirmedAttachmentSent = data.attachmentSent === true;
+  const duplicatePrevented =
+    rawStatus === 'ALREADY SENT' ||
+    rawStatus === 'ALREADY_SENT' ||
+    rawStatus === 'DUPLICATE_SUPPRESSED' ||
+    rawOutcome === 'DUPLICATE_SUPPRESSED' ||
+    data.duplicatePrevented === true ||
+    data.alreadySent === true ||
+    data.duplicate === true;
+
+  if (!responseOk || data.success !== true || rawStatus === 'FAILED' || rawOutcome === 'FAILED') {
+    const fallbackStatusMsg =
+      httpStatus === 404 && !data.error && !data.message
+        ? 'Email API route /api/email/send returned HTTP 404 (endpoint not found on server)'
+        : `Email API returned HTTP ${httpStatus}`;
+    return {
+      ok: false,
+      status: 'Failed',
+      outcome: 'FAILED',
+      newlySent: false,
+      sentAt: null,
+      historicalSentAt: null,
+      cc: null,
+      duplicatePrevented: false,
+      service: typeof data.service === 'string' ? data.service : null,
+      attachmentCount: 0,
+      attachmentFilename: null,
+      error: sanitizeClientError(
+        data.error || data.message || fallbackStatusMsg,
+        'Email notification delivery failed.'
+      ),
+    };
+  }
+
+  if (duplicatePrevented) {
+    const originalSentAt =
+      typeof data.sentAt === 'string' && data.sentAt.trim()
+        ? data.sentAt.trim()
+        : typeof data.historicalSentAt === 'string' && data.historicalSentAt.trim()
+        ? data.historicalSentAt.trim()
+        : null;
+
+    return {
+      ok: true,
+      status: 'Already Sent',
+      outcome: 'DUPLICATE_SUPPRESSED',
+      newlySent: false,
+      sentAt: originalSentAt,
+      historicalSentAt: originalSentAt,
+      cc: typeof data.cc === 'string' && data.cc.trim() ? data.cc.trim() : null,
+      duplicatePrevented: true,
+      service:
+        typeof data.service === 'string' ? data.service : 'SRMCOP Conference Email Service',
+      attachmentCount: reportedAttachmentCount,
+      attachmentFilename:
+        typeof data.attachmentFilename === 'string'
+          ? data.attachmentFilename
+          : fallbackFilename || null,
+      error: originalSentAt
+        ? `Duplicate suppressed by email service (previous dispatch recorded at ${new Date(
+            originalSentAt
+          ).toLocaleString('en-IN')}). No new email sent.`
+        : 'Duplicate suppressed by email service. No new email sent.',
+    };
+  }
+
+  const isConfirmedFreshSend =
+    data.mailAppSent === true &&
+    data.newlySent !== false &&
+    (rawStatus === 'SENT' || rawOutcome === 'SENT');
+
+  if (!isConfirmedFreshSend) {
+    return {
+      ok: false,
+      status: 'Failed',
+      outcome: 'FAILED',
+      newlySent: false,
+      sentAt: null,
+      historicalSentAt: null,
+      cc: null,
+      duplicatePrevented: false,
+      service: typeof data.service === 'string' ? data.service : null,
+      attachmentCount: reportedAttachmentCount,
+      attachmentFilename: null,
+      error: sanitizeClientError(
+        data.error ||
+          data.message ||
+          `Email service did not confirm fresh dispatch or duplicate suppression (status=${rawStatus || 'missing'}, mailAppSent=${String(
+            data.mailAppSent ?? 'missing'
+          )}).`,
+        'Email service did not confirm dispatch.'
+      ),
+    };
+  }
+
+  // Do not treat HTTP 200 alone as proof of PDF attachment delivery
+  if (
+    expectsAttachment &&
+    (reportedAttachmentCount < 1 || !confirmedBlobCreated || !confirmedAttachmentSent)
+  ) {
+    return {
+      ok: false,
+      status: 'Failed',
+      outcome: 'FAILED',
+      newlySent: false,
+      sentAt: null,
+      historicalSentAt: null,
+      cc: null,
+      duplicatePrevented: false,
+      service: typeof data.service === 'string' ? data.service : null,
+      attachmentCount: reportedAttachmentCount,
+      attachmentFilename: null,
+      error: `Required PDF attachment was not confirmed by email service (attachmentCount=${reportedAttachmentCount}, blobCreated=${String(
+        data.blobCreated ?? 'missing'
+      )}). Ensure the updated Apps Script and Vercel API are deployed.`,
+    };
+  }
+
+  const confirmedSentAt =
+    typeof data.sentAt === 'string' && data.sentAt.trim()
+      ? data.sentAt.trim()
+      : null;
+
+  return {
+    ok: true,
+    status: 'Sent',
+    outcome: 'SENT',
+    newlySent: true,
+    sentAt: confirmedSentAt,
+    historicalSentAt: confirmedSentAt,
+    cc: typeof data.cc === 'string' && data.cc.trim() ? data.cc.trim() : null,
+    duplicatePrevented: false,
+    service: typeof data.service === 'string' ? data.service : 'SRMCOP Conference Email Service',
+    attachmentCount: reportedAttachmentCount,
+    attachmentFilename:
+      typeof data.attachmentFilename === 'string'
+        ? data.attachmentFilename
+        : fallbackFilename || null,
+    error: null,
+  };
+}
+
+async function postToEmailSendApi(params: {
+  payload: Record<string, unknown>;
+  bearerToken?: string;
+}): Promise<ParsedEmailSendApiResult> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
@@ -288,65 +512,13 @@ async function postToEmailSendApi(params: {
     }
   }
 
-  const duplicatePrevented = data.duplicatePrevented === true || data.alreadySent === true;
-  const reportedAttachmentCount =
-    typeof data.attachmentCount === 'number' ? data.attachmentCount : 0;
-  const confirmedBlobCreated = data.blobCreated === true;
-  const confirmedAttachmentSent = data.attachmentSent === true;
-
-  if (!response.ok || data.success !== true) {
-    const fallbackStatusMsg =
-      response.status === 404 && !data.error && !data.message
-        ? 'Email API route /api/email/send returned HTTP 404 (endpoint not found on server)'
-        : `Email API returned HTTP ${response.status}`;
-    return {
-      ok: false,
-      sentAt: null,
-      cc: null,
-      duplicatePrevented: false,
-      service: typeof data.service === 'string' ? data.service : null,
-      attachmentCount: 0,
-      attachmentFilename: null,
-      error: sanitizeClientError(
-        data.error || data.message || fallbackStatusMsg,
-        'Email notification delivery failed.'
-      ),
-    };
-  }
-
-  // Do not treat HTTP 200 alone as proof of PDF attachment delivery
-  if (
-    expectsAttachment &&
-    !duplicatePrevented &&
-    (reportedAttachmentCount < 1 || !confirmedBlobCreated || !confirmedAttachmentSent)
-  ) {
-    return {
-      ok: false,
-      sentAt: null,
-      cc: null,
-      duplicatePrevented: false,
-      service: typeof data.service === 'string' ? data.service : null,
-      attachmentCount: reportedAttachmentCount,
-      attachmentFilename: null,
-      error: `Required PDF attachment was not confirmed by email service (attachmentCount=${reportedAttachmentCount}, blobCreated=${String(
-        data.blobCreated ?? 'missing'
-      )}). Ensure the updated Apps Script and Vercel API are deployed.`,
-    };
-  }
-
-  return {
-    ok: true,
-    sentAt: typeof data.sentAt === 'string' ? data.sentAt : new Date().toISOString(),
-    cc: typeof data.cc === 'string' && data.cc.trim() ? data.cc.trim() : null,
-    duplicatePrevented,
-    service: typeof data.service === 'string' ? data.service : 'SRMCOP Conference Email Service',
-    attachmentCount: reportedAttachmentCount,
-    attachmentFilename:
-      typeof data.attachmentFilename === 'string'
-        ? data.attachmentFilename
-        : att?.filename || null,
-    error: null,
-  };
+  return classifyEmailSendApiResponse({
+    responseOk: response.ok,
+    httpStatus: response.status,
+    data,
+    expectsAttachment,
+    fallbackFilename: att?.filename || null,
+  });
 }
 
 function coalesceClientDispatch(
@@ -372,6 +544,7 @@ async function reserveAdminEmailLogAttempt(params: {
   registrationId?: string | null;
   regDocId?: string | null;
   abstractId?: string | null;
+  recordCreatedAt?: string | null;
   recipient: string;
   subjectOverride?: string;
   hasAttachment: boolean;
@@ -387,12 +560,33 @@ async function reserveAdminEmailLogAttempt(params: {
     const snap = await transaction.get(logRef);
     if (snap.exists()) {
       const existing = snap.data() as Partial<EmailLogRecord>;
-      if (existing.status === 'Sent' || (existing.status as string) === 'Delivered') {
-        return {
-          proceed: false,
-          alreadySent: true,
-          sentAt: existing.sentAt || existing.lastAttemptedAt || now,
-        };
+      const isMarkedSent =
+        existing.status === 'Sent' ||
+        existing.status === 'Already Sent' ||
+        (existing.status as string) === 'Delivered';
+      if (isMarkedSent) {
+        const regDocMismatch =
+          Boolean(params.regDocId) &&
+          Boolean(existing.regDocId) &&
+          existing.regDocId !== params.regDocId;
+        const logSentAt =
+          typeof existing.sentAt === 'string' && existing.sentAt.trim()
+            ? existing.sentAt.trim()
+            : null;
+        const predatesRecord =
+          Boolean(logSentAt) &&
+          Boolean(params.recordCreatedAt) &&
+          Number.isFinite(Date.parse(logSentAt!)) &&
+          Number.isFinite(Date.parse(params.recordCreatedAt!)) &&
+          Date.parse(logSentAt!) + 60_000 < Date.parse(params.recordCreatedAt!);
+
+        if (!regDocMismatch && !predatesRecord) {
+          return {
+            proceed: false,
+            alreadySent: true,
+            sentAt: logSentAt,
+          };
+        }
       }
 
       const lastAttemptMs = existing.lastAttemptedAt ? Date.parse(existing.lastAttemptedAt) : 0;
@@ -414,10 +608,12 @@ async function reserveAdminEmailLogAttempt(params: {
         status: 'Pending',
         attemptCount: (typeof existing.attemptCount === 'number' ? existing.attemptCount : 1) + 1,
         lastAttemptedAt: now,
+        sentAt: null,
         error: null,
         hasAttachment: params.hasAttachment,
         attachmentName: params.attachmentName || existing.attachmentName || null,
         triggeredBy: params.triggeredBy,
+        duplicatePrevented: false,
         timestamp: now,
         updatedAt: now,
       });
@@ -456,28 +652,97 @@ async function reserveAdminEmailLogAttempt(params: {
   });
 }
 
+function outcomeToLogStatus(outcome: EmailDispatchOutcome): EmailLogStatus {
+  switch (outcome) {
+    case 'SENT':
+      return 'Sent';
+    case 'DUPLICATE_SUPPRESSED':
+      return 'Already Sent';
+    case 'NOT_SENT':
+      return 'Not Sent';
+    case 'FAILED':
+    default:
+      return 'Failed';
+  }
+}
+
 async function finalizeEmailLogDoc(params: {
   eventId: string;
-  ok: boolean;
+  outcome: EmailDispatchOutcome;
   sentAt: string | null;
+  historicalSentAt?: string | null;
   error: string | null;
   duplicatePrevented: boolean;
   service: string | null;
 }): Promise<void> {
   const now = new Date().toISOString();
   const logRef = doc(db, 'emailLogs', params.eventId);
+  const isDuplicateSuppressed =
+    params.duplicatePrevented || params.outcome === 'DUPLICATE_SUPPRESSED';
+  const isGenuineSent = params.outcome === 'SENT' && !isDuplicateSuppressed;
+  const targetStatus: EmailLogStatus = isDuplicateSuppressed
+    ? 'Already Sent'
+    : isGenuineSent
+    ? 'Sent'
+    : params.outcome === 'NOT_SENT'
+    ? 'Not Sent'
+    : 'Failed';
+
+  const resolvedError = isGenuineSent
+    ? null
+    : isDuplicateSuppressed
+    ? params.error ||
+      (params.historicalSentAt
+        ? `Duplicate suppressed by email service (previous dispatch recorded at ${new Date(
+            params.historicalSentAt
+          ).toLocaleString('en-IN')}).`
+        : 'Duplicate suppressed by email service; no new email sent.')
+    : params.error || 'Email delivery failed.';
+
+  const preservedSentAt =
+    typeof params.sentAt === 'string' && params.sentAt.trim() ? params.sentAt.trim() : null;
+
+  const basePayload = {
+    status: targetStatus,
+    lastAttemptedAt: now,
+    sentAt: isGenuineSent || isDuplicateSuppressed ? preservedSentAt : null,
+    error: resolvedError,
+    duplicatePrevented: isDuplicateSuppressed,
+    providerService: params.service || 'SRMCOP Conference Email Service',
+    timestamp: now,
+    updatedAt: now,
+  };
+
   try {
-    await updateDoc(logRef, {
-      status: params.ok ? 'Sent' : 'Failed',
-      lastAttemptedAt: now,
-      sentAt: params.ok ? params.sentAt || now : null,
-      error: params.ok ? null : params.error || 'Email delivery failed.',
-      duplicatePrevented: params.duplicatePrevented,
-      providerService: params.service || 'SRMCOP Conference Email Service',
-      timestamp: now,
-      updatedAt: now,
-    });
+    await updateDoc(logRef, basePayload);
   } catch (updateErr) {
+    // Backward compatibility guard if updated firestore.rules are not yet deployed:
+    // never mark Already Sent / Duplicate Suppressed or Not Sent as Sent.
+    if (
+      isPermissionDeniedError(updateErr) &&
+      (targetStatus === 'Already Sent' || targetStatus === 'Not Sent')
+    ) {
+      if (targetStatus === 'Already Sent') {
+        try {
+          await updateDoc(logRef, {
+            ...basePayload,
+            status: 'Duplicate Suppressed' as EmailLogStatus,
+          });
+          return;
+        } catch {
+          // Fall through to Failed fallback below
+        }
+      }
+      try {
+        await updateDoc(logRef, {
+          ...basePayload,
+          status: 'Failed' as EmailLogStatus,
+        });
+        return;
+      } catch {
+        // Ignore fallback failure
+      }
+    }
     console.warn(`[emailService] Unable to update emailLogs/${params.eventId}:`, updateErr);
   }
 }
@@ -490,7 +755,8 @@ export async function triggerRegistrationReceivedEmail(
 ): Promise<EmailDispatchResult> {
   const regKey = (reg.registrationId || reg.id || '').trim().toUpperCase();
   const regDocId = (reg.id || regKey).trim();
-  const eventId = getRegistrationReceivedEventId(regKey);
+  const sourceInstanceId = normalizeInstanceId(reg.registrationInstanceId);
+  const eventId = getRegistrationReceivedEventId(reg);
 
   return coalesceClientDispatch(eventId, async () => {
     const now = new Date().toISOString();
@@ -541,13 +807,16 @@ export async function triggerRegistrationReceivedEmail(
           eventType: 'registration_received',
           registrationId: regKey,
           regDocId,
+          ...(sourceInstanceId ? { sourceInstanceId } : {}),
+          instanceType: 'registration',
         },
       });
 
       await finalizeEmailLogDoc({
         eventId,
-        ok: apiResult.ok,
+        outcome: apiResult.outcome,
         sentAt: apiResult.sentAt,
+        historicalSentAt: apiResult.historicalSentAt,
         error: apiResult.error,
         duplicatePrevented: apiResult.duplicatePrevented,
         service: apiResult.service,
@@ -557,17 +826,20 @@ export async function triggerRegistrationReceivedEmail(
         success: apiResult.ok,
         eventId,
         eventType: 'registration_received',
-        status: apiResult.ok ? 'Sent' : 'Failed',
+        status: apiResult.status,
+        outcome: apiResult.outcome,
+        newlySent: apiResult.newlySent,
         cc: apiResult.cc,
         duplicatePrevented: apiResult.duplicatePrevented,
         sentAt: apiResult.sentAt,
+        historicalSentAt: apiResult.historicalSentAt,
         error: apiResult.error,
       };
     } catch (err) {
       const msg = sanitizeClientError(err, 'Unable to send registration received email.');
       await finalizeEmailLogDoc({
         eventId,
-        ok: false,
+        outcome: 'FAILED',
         sentAt: null,
         error: msg,
         duplicatePrevented: false,
@@ -578,6 +850,9 @@ export async function triggerRegistrationReceivedEmail(
         eventId,
         eventType: 'registration_received',
         status: 'Failed',
+        outcome: 'FAILED',
+        newlySent: false,
+        sentAt: null,
         error: msg,
       };
     }
@@ -592,14 +867,18 @@ export async function triggerRegistrationConfirmedEmail(
 ): Promise<EmailDispatchResult> {
   const regKey = (reg.registrationId || reg.id || '').trim().toUpperCase();
   const regDocId = (reg.id || regKey).trim();
-  const eventId = getRegistrationConfirmedEventId(regKey);
+  const sourceInstanceId = normalizeInstanceId(reg.registrationInstanceId);
+  const eventId = getRegistrationConfirmedEventId(reg);
 
   if (reg.paymentStatus !== 'Verified' || reg.registrationStatus !== 'Approved') {
     return {
       success: false,
       eventId,
       eventType: 'registration_confirmation',
-      status: 'Failed',
+      status: 'Not Sent',
+      outcome: 'NOT_SENT',
+      newlySent: false,
+      sentAt: null,
       error: 'Registration confirmation email requires Verified payment and Approved status.',
     };
   }
@@ -617,6 +896,7 @@ export async function triggerRegistrationConfirmedEmail(
         registrationId: regKey,
         regDocId,
         abstractId: null,
+        recordCreatedAt: reg.createdAt,
         recipient: reg.email.trim(),
         hasAttachment: true,
         attachmentName: attachment.filename,
@@ -629,9 +909,12 @@ export async function triggerRegistrationConfirmedEmail(
           success: reservation.alreadySent,
           eventId,
           eventType: 'registration_confirmation',
-          status: reservation.alreadySent ? 'Sent' : 'Pending',
+          status: reservation.alreadySent ? 'Already Sent' : 'Pending',
+          outcome: reservation.alreadySent ? 'DUPLICATE_SUPPRESSED' : undefined,
+          newlySent: false,
           duplicatePrevented: true,
-          sentAt: reservation.sentAt,
+          sentAt: reservation.alreadySent ? reservation.sentAt : null,
+          historicalSentAt: reservation.sentAt,
         };
       }
       hasReservedLog = true;
@@ -643,14 +926,17 @@ export async function triggerRegistrationConfirmedEmail(
           eventType: 'registration_confirmation',
           registrationId: regKey,
           regDocId,
+          ...(sourceInstanceId ? { sourceInstanceId } : {}),
+          instanceType: 'registration',
           attachment,
         },
       });
 
       await finalizeEmailLogDoc({
         eventId,
-        ok: apiResult.ok,
+        outcome: apiResult.outcome,
         sentAt: apiResult.sentAt,
+        historicalSentAt: apiResult.historicalSentAt,
         error: apiResult.error,
         duplicatePrevented: apiResult.duplicatePrevented,
         service: apiResult.service,
@@ -660,10 +946,13 @@ export async function triggerRegistrationConfirmedEmail(
         success: apiResult.ok,
         eventId,
         eventType: 'registration_confirmation',
-        status: apiResult.ok ? 'Sent' : 'Failed',
+        status: apiResult.status,
+        outcome: apiResult.outcome,
+        newlySent: apiResult.newlySent,
         cc: apiResult.cc,
         duplicatePrevented: apiResult.duplicatePrevented,
         sentAt: apiResult.sentAt,
+        historicalSentAt: apiResult.historicalSentAt,
         error: apiResult.error,
       };
     } catch (err) {
@@ -671,7 +960,7 @@ export async function triggerRegistrationConfirmedEmail(
       if (hasReservedLog) {
         await finalizeEmailLogDoc({
           eventId,
-          ok: false,
+          outcome: 'FAILED',
           sentAt: null,
           error: msg,
           duplicatePrevented: false,
@@ -683,6 +972,9 @@ export async function triggerRegistrationConfirmedEmail(
         eventId,
         eventType: 'registration_confirmation',
         status: 'Failed',
+        outcome: 'FAILED',
+        newlySent: false,
+        sentAt: null,
         error: msg,
       };
     }
@@ -697,7 +989,8 @@ export async function triggerAbstractSubmittedEmail(
   registration?: RegistrationRecord
 ): Promise<EmailDispatchResult> {
   const absId = abstract.id.trim().toUpperCase();
-  const eventId = getAbstractSubmittedEventId(absId);
+  const sourceInstanceId = normalizeInstanceId(abstract.abstractInstanceId);
+  const eventId = getAbstractSubmittedEventId(abstract);
   const recipient = (abstract.presentingAuthor?.email || registration?.email || '').trim();
 
   return coalesceClientDispatch(eventId, async () => {
@@ -749,6 +1042,8 @@ export async function triggerAbstractSubmittedEmail(
           eventId,
           eventType: 'abstract_confirmation',
           abstractId: absId,
+          ...(sourceInstanceId ? { sourceInstanceId } : {}),
+          instanceType: 'abstract',
           attachment,
         },
       });
@@ -756,8 +1051,9 @@ export async function triggerAbstractSubmittedEmail(
       if (createdPendingLog) {
         await finalizeEmailLogDoc({
           eventId,
-          ok: apiResult.ok,
+          outcome: apiResult.outcome,
           sentAt: apiResult.sentAt,
+          historicalSentAt: apiResult.historicalSentAt,
           error: apiResult.error,
           duplicatePrevented: apiResult.duplicatePrevented,
           service: apiResult.service,
@@ -768,10 +1064,13 @@ export async function triggerAbstractSubmittedEmail(
         success: apiResult.ok,
         eventId,
         eventType: 'abstract_confirmation',
-        status: apiResult.ok ? 'Sent' : 'Failed',
+        status: apiResult.status,
+        outcome: apiResult.outcome,
+        newlySent: apiResult.newlySent,
         cc: apiResult.cc,
         duplicatePrevented: apiResult.duplicatePrevented,
         sentAt: apiResult.sentAt,
+        historicalSentAt: apiResult.historicalSentAt,
         error: apiResult.error,
       };
     } catch (err) {
@@ -779,7 +1078,7 @@ export async function triggerAbstractSubmittedEmail(
       if (createdPendingLog) {
         await finalizeEmailLogDoc({
           eventId,
-          ok: false,
+          outcome: 'FAILED',
           sentAt: null,
           error: msg,
           duplicatePrevented: false,
@@ -791,6 +1090,9 @@ export async function triggerAbstractSubmittedEmail(
         eventId,
         eventType: 'abstract_confirmation',
         status: 'Failed',
+        outcome: 'FAILED',
+        newlySent: false,
+        sentAt: null,
         error: msg,
       };
     }
@@ -816,7 +1118,7 @@ async function syncAbstractAcceptanceCommunicationState(params: {
   pdfStatus?: 'Pending' | 'Generated' | 'Failed';
   pdfFilename?: string | null;
   pdfGeneratedAt?: string | null;
-  emailStatus?: 'Pending' | 'Sent' | 'Failed';
+  emailStatus?: 'Not Sent' | 'Pending' | 'Sent' | 'Already Sent' | 'Duplicate Suppressed' | 'Failed';
   emailSentAt?: string | null;
   emailError?: string | null;
 }): Promise<void> {
@@ -883,14 +1185,18 @@ export async function triggerAbstractAcceptedEmail(
   registration?: RegistrationRecord
 ): Promise<EmailDispatchResult> {
   const absId = abstract.id.trim().toUpperCase();
-  const eventId = getAbstractAcceptedEventId(absId);
+  const sourceInstanceId = normalizeInstanceId(abstract.abstractInstanceId);
+  const eventId = getAbstractAcceptedEventId(abstract);
 
   if (abstract.status !== 'Accepted') {
     return {
       success: false,
       eventId,
       eventType: 'abstract_acceptance',
-      status: 'Failed',
+      status: 'Not Sent',
+      outcome: 'NOT_SENT',
+      newlySent: false,
+      sentAt: null,
       error: 'Abstract acceptance email can only be sent when abstract status is Accepted.',
     };
   }
@@ -901,7 +1207,10 @@ export async function triggerAbstractAcceptedEmail(
       success: false,
       eventId,
       eventType: 'abstract_acceptance',
-      status: 'Failed',
+      status: 'Not Sent',
+      outcome: 'NOT_SENT',
+      newlySent: false,
+      sentAt: null,
       error:
         'Consolidated acceptance confirmation requires a committed Presentation ID and Presentation Category.',
     };
@@ -909,23 +1218,30 @@ export async function triggerAbstractAcceptedEmail(
 
   return coalesceClientDispatch(eventId, async () => {
     let hasReservedLog = false;
+    let pdfGenerated = false;
     const recipient = (abstract.presentingAuthor?.email || registration?.email || '').trim();
     const subjectOverride = getAbstractAcceptedEmailSubject(presentationId);
 
     try {
       const bearerToken = await getRequiredAdminIdToken();
 
-      // Check existing Sent status before generating PDF / creating duplicate work
+      // Check existing Sent / Already Sent status before generating PDF / creating duplicate work
       const preSnap = await getDoc(doc(db, 'emailLogs', eventId));
       if (preSnap.exists()) {
         const existingPre = preSnap.data() as Partial<EmailLogRecord>;
-        if (existingPre.status === 'Sent' || (existingPre.status as string) === 'Delivered') {
-          const preSentAt = existingPre.sentAt || existingPre.lastAttemptedAt || new Date().toISOString();
+        if (
+          (existingPre.status === 'Sent' ||
+            existingPre.status === 'Already Sent' ||
+            (existingPre.status as string) === 'Delivered') &&
+          isEmailLogMatchingRecord(existingPre, abstract)
+        ) {
+          const preSentAt =
+            typeof existingPre.sentAt === 'string' && existingPre.sentAt.trim()
+              ? existingPre.sentAt.trim()
+              : null;
           await syncAbstractAcceptanceCommunicationState({
             abstract,
-            pdfStatus: existingPre.hasAttachment ? 'Generated' : abstract.acceptancePdfStatus || 'Generated',
-            pdfFilename: existingPre.attachmentName || abstract.acceptancePdfFilename || null,
-            emailStatus: 'Sent',
+            emailStatus: 'Already Sent',
             emailSentAt: preSentAt,
             emailError: null,
           });
@@ -933,9 +1249,18 @@ export async function triggerAbstractAcceptedEmail(
             success: true,
             eventId,
             eventType: 'abstract_acceptance',
-            status: 'Sent',
+            status: 'Already Sent',
+            outcome: 'DUPLICATE_SUPPRESSED',
+            newlySent: false,
             duplicatePrevented: true,
             sentAt: preSentAt,
+            historicalSentAt: preSentAt,
+            acceptancePdfStatus:
+              abstract.acceptancePdfStatus === 'Generated'
+                ? 'Generated'
+                : abstract.acceptancePdfStatus === 'Failed'
+                ? 'Failed'
+                : 'Pending',
           };
         }
       }
@@ -944,6 +1269,7 @@ export async function triggerAbstractAcceptedEmail(
       let attachment: { filename: string; mimeType: 'application/pdf'; base64: string };
       try {
         attachment = generateAcceptanceLetterPDFBase64(abstract, registration);
+        pdfGenerated = true;
       } catch (pdfErr) {
         const pdfErrorMsg = sanitizeClientError(
           pdfErr,
@@ -956,6 +1282,7 @@ export async function triggerAbstractAcceptedEmail(
           registrationId: abstract.registrationId || null,
           regDocId: abstract.registrationDocId || registration?.id || null,
           abstractId: absId,
+          recordCreatedAt: abstract.createdAt,
           recipient,
           subjectOverride,
           hasAttachment: false,
@@ -969,16 +1296,20 @@ export async function triggerAbstractAcceptedEmail(
             success: true,
             eventId,
             eventType: 'abstract_acceptance',
-            status: 'Sent',
+            status: 'Already Sent',
+            outcome: 'DUPLICATE_SUPPRESSED',
+            newlySent: false,
             duplicatePrevented: true,
             sentAt: reservedFailureLog.sentAt,
+            historicalSentAt: reservedFailureLog.sentAt,
+            acceptancePdfStatus: 'Failed',
           };
         }
 
         if (reservedFailureLog.proceed) {
           await finalizeEmailLogDoc({
             eventId,
-            ok: false,
+            outcome: 'FAILED',
             sentAt: null,
             error: pdfErrorMsg,
             duplicatePrevented: false,
@@ -1000,6 +1331,10 @@ export async function triggerAbstractAcceptedEmail(
           eventId,
           eventType: 'abstract_acceptance',
           status: 'Failed',
+          outcome: 'FAILED',
+          newlySent: false,
+          sentAt: null,
+          acceptancePdfStatus: 'Failed',
           error: pdfErrorMsg,
         };
       }
@@ -1012,6 +1347,7 @@ export async function triggerAbstractAcceptedEmail(
         registrationId: abstract.registrationId || null,
         regDocId: abstract.registrationDocId || registration?.id || null,
         abstractId: absId,
+        recordCreatedAt: abstract.createdAt,
         recipient,
         subjectOverride,
         hasAttachment: true,
@@ -1027,7 +1363,7 @@ export async function triggerAbstractAcceptedEmail(
             pdfStatus: 'Generated',
             pdfFilename: attachment.filename,
             pdfGeneratedAt,
-            emailStatus: 'Sent',
+            emailStatus: 'Already Sent',
             emailSentAt: reservation.sentAt,
             emailError: null,
           });
@@ -1036,9 +1372,13 @@ export async function triggerAbstractAcceptedEmail(
           success: reservation.alreadySent,
           eventId,
           eventType: 'abstract_acceptance',
-          status: reservation.alreadySent ? 'Sent' : 'Pending',
+          status: reservation.alreadySent ? 'Already Sent' : 'Pending',
+          outcome: reservation.alreadySent ? 'DUPLICATE_SUPPRESSED' : undefined,
+          newlySent: false,
           duplicatePrevented: true,
-          sentAt: reservation.sentAt,
+          sentAt: reservation.alreadySent ? reservation.sentAt : null,
+          historicalSentAt: reservation.sentAt,
+          acceptancePdfStatus: 'Generated',
         };
       }
       hasReservedLog = true;
@@ -1058,14 +1398,17 @@ export async function triggerAbstractAcceptedEmail(
           eventId,
           eventType: 'abstract_acceptance',
           abstractId: absId,
+          ...(sourceInstanceId ? { sourceInstanceId } : {}),
+          instanceType: 'abstract',
           attachment,
         },
       });
 
       await finalizeEmailLogDoc({
         eventId,
-        ok: apiResult.ok,
+        outcome: apiResult.outcome,
         sentAt: apiResult.sentAt,
+        historicalSentAt: apiResult.historicalSentAt,
         error: apiResult.error,
         duplicatePrevented: apiResult.duplicatePrevented,
         service: apiResult.service,
@@ -1076,19 +1419,23 @@ export async function triggerAbstractAcceptedEmail(
         pdfStatus: 'Generated',
         pdfFilename: attachment.filename,
         pdfGeneratedAt,
-        emailStatus: apiResult.ok ? 'Sent' : 'Failed',
-        emailSentAt: apiResult.ok ? apiResult.sentAt || new Date().toISOString() : null,
-        emailError: apiResult.ok ? null : apiResult.error || 'Email delivery failed.',
+        emailStatus: apiResult.status,
+        emailSentAt: apiResult.outcome === 'SENT' || apiResult.duplicatePrevented ? apiResult.sentAt : null,
+        emailError: apiResult.outcome === 'SENT' ? null : apiResult.error || 'Email delivery failed.',
       });
 
       return {
         success: apiResult.ok,
         eventId,
         eventType: 'abstract_acceptance',
-        status: apiResult.ok ? 'Sent' : 'Failed',
+        status: apiResult.status,
+        outcome: apiResult.outcome,
+        newlySent: apiResult.newlySent,
         cc: apiResult.cc,
         duplicatePrevented: apiResult.duplicatePrevented,
         sentAt: apiResult.sentAt,
+        historicalSentAt: apiResult.historicalSentAt,
+        acceptancePdfStatus: 'Generated',
         error: apiResult.error,
       };
     } catch (err) {
@@ -1096,7 +1443,7 @@ export async function triggerAbstractAcceptedEmail(
       if (hasReservedLog) {
         await finalizeEmailLogDoc({
           eventId,
-          ok: false,
+          outcome: 'FAILED',
           sentAt: null,
           error: msg,
           duplicatePrevented: false,
@@ -1114,6 +1461,16 @@ export async function triggerAbstractAcceptedEmail(
         eventId,
         eventType: 'abstract_acceptance',
         status: 'Failed',
+        outcome: 'FAILED',
+        newlySent: false,
+        sentAt: null,
+        acceptancePdfStatus: pdfGenerated
+          ? 'Generated'
+          : abstract.acceptancePdfStatus === 'Generated'
+          ? 'Generated'
+          : abstract.acceptancePdfStatus === 'Failed'
+          ? 'Failed'
+          : 'Pending',
         error: msg,
       };
     }
@@ -1144,14 +1501,26 @@ export async function retryEmailNotification(params: {
       // Check existing log doc first if present
       const existingSnap = await getDoc(doc(db, 'emailLogs', eventId));
       const existingLog = existingSnap.exists() ? (existingSnap.data() as Partial<EmailLogRecord>) : null;
-      if (existingLog && (existingLog.status === 'Sent' || (existingLog.status as string) === 'Delivered')) {
-        const existingSentAt = existingLog.sentAt || existingLog.lastAttemptedAt || null;
+      const targetRecordForCheck =
+        eventType === 'registration_received' || eventType === 'registration_confirmation'
+          ? registration
+          : resolvedAbstract;
+
+      if (
+        existingLog &&
+        (existingLog.status === 'Sent' ||
+          existingLog.status === 'Already Sent' ||
+          (existingLog.status as string) === 'Delivered') &&
+        (!targetRecordForCheck || isEmailLogMatchingRecord(existingLog, targetRecordForCheck))
+      ) {
+        const existingSentAt =
+          typeof existingLog.sentAt === 'string' && existingLog.sentAt.trim()
+            ? existingLog.sentAt.trim()
+            : null;
         if (eventType === 'abstract_acceptance' && resolvedAbstract) {
           await syncAbstractAcceptanceCommunicationState({
             abstract: resolvedAbstract,
-            pdfStatus: existingLog.hasAttachment ? 'Generated' : resolvedAbstract.acceptancePdfStatus || 'Generated',
-            pdfFilename: existingLog.attachmentName || resolvedAbstract.acceptancePdfFilename || null,
-            emailStatus: 'Sent',
+            emailStatus: 'Already Sent',
             emailSentAt: existingSentAt,
             emailError: null,
           });
@@ -1160,9 +1529,22 @@ export async function retryEmailNotification(params: {
           success: true,
           eventId,
           eventType,
-          status: 'Sent',
+          status: 'Already Sent',
+          outcome: 'DUPLICATE_SUPPRESSED',
+          newlySent: false,
           duplicatePrevented: true,
           sentAt: existingSentAt,
+          historicalSentAt: existingSentAt,
+          ...(eventType === 'abstract_acceptance' && resolvedAbstract
+            ? {
+                acceptancePdfStatus:
+                  resolvedAbstract.acceptancePdfStatus === 'Generated'
+                    ? 'Generated'
+                    : resolvedAbstract.acceptancePdfStatus === 'Failed'
+                    ? 'Failed'
+                    : 'Pending',
+              }
+            : {}),
         };
       }
 
@@ -1172,7 +1554,10 @@ export async function retryEmailNotification(params: {
             success: false,
             eventId,
             eventType,
-            status: 'Failed',
+            status: 'Not Sent',
+            outcome: 'NOT_SENT',
+            newlySent: false,
+            sentAt: null,
             error: 'Registration confirmation email requires Verified payment and Approved status.',
           };
         }
@@ -1204,7 +1589,10 @@ export async function retryEmailNotification(params: {
             success: false,
             eventId,
             eventType,
-            status: 'Failed',
+            status: 'Not Sent',
+            outcome: 'NOT_SENT',
+            newlySent: false,
+            sentAt: null,
             error: 'Abstract acceptance email can only be sent when abstract status is Accepted.',
           };
         }
@@ -1216,7 +1604,10 @@ export async function retryEmailNotification(params: {
             success: false,
             eventId,
             eventType,
-            status: 'Failed',
+            status: 'Not Sent',
+            outcome: 'NOT_SENT',
+            newlySent: false,
+            sentAt: null,
             error:
               'Consolidated acceptance email requires a committed Presentation ID and Presentation Category.',
           };
@@ -1252,6 +1643,9 @@ export async function retryEmailNotification(params: {
           eventId,
           eventType,
           status: 'Failed',
+          outcome: 'FAILED',
+          newlySent: false,
+          sentAt: null,
           error: pdfErrorMsg,
         };
       }
@@ -1288,6 +1682,10 @@ export async function retryEmailNotification(params: {
         registrationId: regKey || null,
         regDocId,
         abstractId: absId || null,
+        recordCreatedAt:
+          (eventType === 'registration_received' || eventType === 'registration_confirmation'
+            ? registration?.createdAt
+            : resolvedAbstract?.createdAt) || null,
         recipient: recipient.trim(),
         subjectOverride,
         hasAttachment: !!attachment,
@@ -1300,10 +1698,14 @@ export async function retryEmailNotification(params: {
         if (reservation.alreadySent && eventType === 'abstract_acceptance' && resolvedAbstract) {
           await syncAbstractAcceptanceCommunicationState({
             abstract: resolvedAbstract,
-            pdfStatus: 'Generated',
-            pdfFilename: attachmentFilename,
-            pdfGeneratedAt,
-            emailStatus: 'Sent',
+            ...(attachmentCreated
+              ? {
+                  pdfStatus: 'Generated' as const,
+                  pdfFilename: attachmentFilename,
+                  pdfGeneratedAt,
+                }
+              : {}),
+            emailStatus: 'Already Sent',
             emailSentAt: reservation.sentAt,
             emailError: null,
           });
@@ -1312,9 +1714,12 @@ export async function retryEmailNotification(params: {
           success: reservation.alreadySent,
           eventId,
           eventType,
-          status: reservation.alreadySent ? 'Sent' : 'Pending',
+          status: reservation.alreadySent ? 'Already Sent' : 'Pending',
+          outcome: reservation.alreadySent ? 'DUPLICATE_SUPPRESSED' : undefined,
+          newlySent: false,
           duplicatePrevented: reservation.alreadySent,
-          sentAt: reservation.sentAt,
+          sentAt: reservation.alreadySent ? reservation.sentAt : null,
+          historicalSentAt: reservation.sentAt,
           error: reservation.alreadySent
             ? null
             : 'An email dispatch attempt is currently in progress. Please wait 30 seconds and retry.',
@@ -1325,13 +1730,31 @@ export async function retryEmailNotification(params: {
       if (eventType === 'abstract_acceptance' && resolvedAbstract) {
         await syncAbstractAcceptanceCommunicationState({
           abstract: resolvedAbstract,
-          pdfStatus: 'Generated',
-          pdfFilename: attachmentFilename,
-          pdfGeneratedAt,
+          ...(attachmentCreated
+            ? {
+                pdfStatus: 'Generated' as const,
+                pdfFilename: attachmentFilename,
+                pdfGeneratedAt,
+              }
+            : {}),
           emailStatus: 'Pending',
           emailError: null,
         });
       }
+
+      const instanceType: 'registration' | 'abstract' =
+        eventType === 'registration_received' || eventType === 'registration_confirmation'
+          ? 'registration'
+          : 'abstract';
+
+      const sourceInstanceId =
+        instanceType === 'registration'
+          ? normalizeInstanceId(registration?.registrationInstanceId) ||
+            extractInstanceIdFromEventId(eventId) ||
+            ''
+          : normalizeInstanceId(resolvedAbstract?.abstractInstanceId) ||
+            extractInstanceIdFromEventId(eventId) ||
+            '';
 
       const apiResult = await postToEmailSendApi({
         bearerToken,
@@ -1342,14 +1765,17 @@ export async function retryEmailNotification(params: {
           ...(regKey ? { registrationId: regKey } : {}),
           ...(regDocId ? { regDocId } : {}),
           ...(absId ? { abstractId: absId } : {}),
+          ...(sourceInstanceId ? { sourceInstanceId } : {}),
+          instanceType,
           ...(attachment ? { attachment } : {}),
         },
       });
 
       await finalizeEmailLogDoc({
         eventId,
-        ok: apiResult.ok,
+        outcome: apiResult.outcome,
         sentAt: apiResult.sentAt,
+        historicalSentAt: apiResult.historicalSentAt,
         error: apiResult.error,
         duplicatePrevented: apiResult.duplicatePrevented,
         service: apiResult.service,
@@ -1358,12 +1784,17 @@ export async function retryEmailNotification(params: {
       if (eventType === 'abstract_acceptance' && resolvedAbstract) {
         await syncAbstractAcceptanceCommunicationState({
           abstract: resolvedAbstract,
-          pdfStatus: 'Generated',
-          pdfFilename: attachmentFilename,
-          pdfGeneratedAt,
-          emailStatus: apiResult.ok ? 'Sent' : 'Failed',
-          emailSentAt: apiResult.ok ? apiResult.sentAt || new Date().toISOString() : null,
-          emailError: apiResult.ok ? null : apiResult.error || 'Email delivery failed.',
+          ...(attachmentCreated
+            ? {
+                pdfStatus: 'Generated' as const,
+                pdfFilename: attachmentFilename,
+                pdfGeneratedAt,
+              }
+            : {}),
+          emailStatus: apiResult.status,
+          emailSentAt: apiResult.outcome === 'SENT' || apiResult.duplicatePrevented ? apiResult.sentAt : null,
+          emailError:
+            apiResult.outcome === 'SENT' ? null : apiResult.error || 'Email delivery failed.',
         });
       }
 
@@ -1371,10 +1802,13 @@ export async function retryEmailNotification(params: {
         success: apiResult.ok,
         eventId,
         eventType,
-        status: apiResult.ok ? 'Sent' : 'Failed',
+        status: apiResult.status,
+        outcome: apiResult.outcome,
+        newlySent: apiResult.newlySent,
         cc: apiResult.cc,
         duplicatePrevented: apiResult.duplicatePrevented,
         sentAt: apiResult.sentAt,
+        historicalSentAt: apiResult.historicalSentAt,
         error: apiResult.error,
       };
     } catch (err) {
@@ -1382,7 +1816,7 @@ export async function retryEmailNotification(params: {
       if (hasReservedLog) {
         await finalizeEmailLogDoc({
           eventId,
-          ok: false,
+          outcome: 'FAILED',
           sentAt: null,
           error: msg,
           duplicatePrevented: false,
@@ -1409,6 +1843,9 @@ export async function retryEmailNotification(params: {
         eventId,
         eventType,
         status: 'Failed',
+        outcome: 'FAILED',
+        newlySent: false,
+        sentAt: null,
         error: msg,
       };
     }
@@ -1497,10 +1934,13 @@ export async function sendAdminTestEmail(params: {
       success: apiResult.ok,
       eventId,
       eventType: params.eventType,
-      status: apiResult.ok ? 'Sent' : 'Failed',
+      status: apiResult.status,
+      outcome: apiResult.outcome,
+      newlySent: apiResult.newlySent,
       cc: apiResult.cc,
       duplicatePrevented: apiResult.duplicatePrevented,
       sentAt: apiResult.sentAt,
+      historicalSentAt: apiResult.historicalSentAt,
       error: apiResult.error,
     };
   } catch (err) {
@@ -1577,7 +2017,8 @@ export function findOrphanedFailedEmailLogs(params: {
       docIdUpper.startsWith('EMAIL_ABS_');
 
     if (isRegEvent) {
-      const suffix = stripEventPrefix(docIdUpper, REG_EMAIL_EVENT_PREFIXES);
+      const rawSuffix = stripEventPrefix(docIdUpper, REG_EMAIL_EVENT_PREFIXES);
+      const suffix = extractSequentialIdFromEventSuffix(rawSuffix);
       const candidates = [regKey, regDocKey, refKey, suffix].filter(
         (val) => Boolean(val) && val !== 'AICONDD-TEST'
       );
@@ -1588,7 +2029,8 @@ export function findOrphanedFailedEmailLogs(params: {
     }
 
     if (isAbsEvent) {
-      const suffix = stripEventPrefix(docIdUpper, ABS_EMAIL_EVENT_PREFIXES);
+      const rawSuffix = stripEventPrefix(docIdUpper, ABS_EMAIL_EVENT_PREFIXES);
+      const suffix = extractSequentialIdFromEventSuffix(rawSuffix);
       const candidates = [absKey, refKey, suffix].filter(
         (val) => Boolean(val) && val !== 'AICONDD-ABS-TEST'
       );

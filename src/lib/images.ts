@@ -457,6 +457,10 @@ export const OPTIMIZED_IMAGES: Record<string, OptimizedImageMeta> = {
     width: 352,
     height: 414,
   },
+  '/assets/aistudio/Nasir_Ali_fdaeb749.jpg': {
+    width: 400,
+    height: 400,
+  },
 
   // Tourist Attractions (Accommodation & Places to Visit)
   '/images/attractions/vandalur-zoo.jpg': {

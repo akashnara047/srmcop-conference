@@ -522,16 +522,16 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
                   </h3>
                 </div>
 
-                {/* Speaker Statistics: 8 Invited Speakers, 4 International, 4 National */}
+                {/* Speaker Statistics: 9 Invited Speakers, 5 International, 4 National */}
                 <div className="bg-[#12072B]/75 backdrop-blur-md rounded-2xl p-4 sm:p-5 text-white shadow-xl border border-white/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 sm:gap-4 max-w-sm sm:max-w-[460px] ml-auto w-full">
-                  {/* Left: Total Speaker Count (8 Invited Speakers) */}
+                  {/* Left: Total Speaker Count (9 Invited Speakers) */}
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-gradient-to-br from-[#8B50E8] to-[#6366F1] text-white flex items-center justify-center shrink-0 shadow-md border border-white/25">
                       <Users className="w-5.5 h-5.5 sm:w-6 sm:h-6 stroke-[2.2]" />
                     </div>
                     <div className="min-w-0">
                       <div className="text-3xl sm:text-4xl font-black text-white font-heading leading-none tabular-nums drop-shadow-xs">
-                        8
+                        9
                       </div>
                       <div className="text-[11.5px] sm:text-[12.5px] font-bold text-white/95 uppercase tracking-wider mt-1">
                         Invited Speakers
@@ -542,7 +542,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
                   {/* Responsive Divider */}
                   <div className="h-px w-full sm:h-16 sm:w-px bg-white/20 shrink-0" />
 
-                  {/* Right: Geographic Classification (4 International, 4 National) */}
+                  {/* Right: Geographic Classification (5 International, 4 National) */}
                   <div className="grid grid-cols-2 sm:flex sm:flex-col gap-2 text-left shrink-0">
                     {/* International Speakers (Cyan/Blue Accent) */}
                     <div className="flex items-center gap-2.5 rounded-xl bg-cyan-400/10 border border-cyan-300/25 px-2.5 py-1.5 backdrop-blur-xs">
@@ -551,7 +551,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-baseline gap-1.5 leading-none">
-                          <span className="text-sm sm:text-base font-black text-white font-heading tabular-nums">4</span>
+                          <span className="text-sm sm:text-base font-black text-white font-heading tabular-nums">5</span>
                           <span className="text-[11.5px] sm:text-[12.5px] font-bold text-white whitespace-nowrap">International</span>
                         </div>
                         <div className="text-[10px] font-medium text-cyan-200/85 leading-tight mt-0.5 whitespace-nowrap">

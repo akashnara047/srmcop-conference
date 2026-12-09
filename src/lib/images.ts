@@ -461,6 +461,10 @@ export const OPTIMIZED_IMAGES: Record<string, OptimizedImageMeta> = {
     width: 400,
     height: 400,
   },
+  '/assets/aistudio/WhatsApp_Image_2026-12-09_at_11.40.35_AM_7df80c59.jpeg': {
+    width: 630,
+    height: 732,
+  },
 
   // Tourist Attractions (Accommodation & Places to Visit)
   '/images/attractions/vandalur-zoo.jpg': {

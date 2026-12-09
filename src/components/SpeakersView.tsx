@@ -206,10 +206,41 @@ const INVITED_SPEAKERS_DATA: InvitedSpeakerProfile[] = [
     ],
     officialProfileUrl: 'https://www.linkedin.com/in/dr-nasir-ali-a46a7518/',
     officialProfileLabel: 'LinkedIn Profile',
-    provisionalTalkTitle: 'To be announced',
-    isTalkPending: true,
+    provisionalTalkTitle: 'Harnessing AI and Digitalization in Drug Discovery and Development',
+    isTalkConfirmed: true,
     photoUrl: '/assets/aistudio/Nasir_Ali_fdaeb749.jpg',
     photoPosition: 'object-[50%_15%]',
+  },
+  {
+    id: 'speaker-9',
+    category: 'International',
+    name: 'Hoang Vu Dang',
+    specialty: 'Pharmaceutical Analysis & Chemometrics',
+    designation:
+      'Associate Professor\nDeputy Head of the Faculty of Analytical Chemistry and Drug Quality Control',
+    affiliation: 'Hanoi University of Pharmacy, Vietnam',
+    biography:
+      'Hoang Vu Dang is an Associate Professor at Hanoi University of Pharmacy, Vietnam, where he serves as Deputy Head of the Faculty of Analytical Chemistry and Drug Quality Control. He holds a Ph.D. in Pharmaceutics from the University of Strathclyde, Glasgow, UK, and has more than 20 years of academic and research experience.\n\nHis expertise encompasses pharmaceutical analysis, chemometrics, spectroscopy, chromatographic techniques, electroanalytical methods and Analytical Quality-by-Design (AQbD). His research focuses on chemometrics-based spectroscopy for pharmaceutical and biomedical analysis, spectral signal transformation, drug quality control, topical formulation microstructure and pharmaceutical stability.',
+    researchInterests: [
+      'Pharmaceutical Analysis',
+      'Chemometrics',
+      'Spectroscopy & Spectral Signal Transformation',
+      'Chromatographic Techniques',
+      'Electroanalytical Methods',
+      'Analytical Quality-by-Design (AQbD)',
+      'Drug Quality Control',
+      'Topical Formulation Microstructure',
+      'Pharmaceutical Stability',
+    ],
+    achievements: [
+      '70+ scientific publications with an h-index of 22.',
+      'Editorial Board Member of international scientific journals.',
+      'Author and editor of several scientific books and edited volumes.',
+    ],
+    provisionalTalkTitle:
+      'Chemometrics and Analytical Quality by Design in Pharmaceutical Analysis: Bridging Data-Driven Approaches and Regulatory Science',
+    isTalkConfirmed: true,
+    photoUrl: '/assets/aistudio/WhatsApp_Image_2026-12-09_at_11.40.35_AM_7df80c59.jpeg',
   },
 ];
 

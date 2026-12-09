@@ -160,7 +160,7 @@ export const CONFERENCE_INFO = {
   stats: [
     { value: '02', label: 'Conference Days' },
     { value: '03', label: 'Conference Halls' },
-    { value: '03', label: 'Invited Speakers' },
+    { value: '09', label: 'Invited Speakers' },
     { value: '07', label: 'Scientific Tracks' },
     { value: '100+', label: 'Expected Abstracts' },
   ],

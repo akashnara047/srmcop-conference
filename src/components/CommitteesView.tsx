@@ -22,6 +22,9 @@ import {
   BookOpen,
   Handshake,
   Megaphone,
+  Wallet,
+  HeartHandshake,
+  HandHeart,
 } from 'lucide-react';
 
 export const CommitteesView: React.FC = () => {
@@ -34,8 +37,10 @@ export const CommitteesView: React.FC = () => {
   };
 
   // Distinct Lucide icon mapping matching approved organogram mockup
-  const getCommitteeIcon = (iconName: string, className = 'w-4 h-4') => {
+  const getCommitteeIcon = (iconName: CommitteeDirectoryItem['iconName'], className = 'w-4 h-4') => {
     switch (iconName) {
+      case 'wallet':
+        return <Wallet className={className} />;
       case 'clipboard':
         return <BadgeCheck className={className} />;
       case 'atom':
@@ -54,14 +59,18 @@ export const CommitteesView: React.FC = () => {
         return <Handshake className={className} />;
       case 'megaphone':
         return <Megaphone className={className} />;
+      case 'hospitality':
+        return <HeartHandshake className={className} />;
+      case 'volunteer':
+        return <HandHeart className={className} />;
       default:
         return <Users className={className} />;
     }
   };
 
-  // Get display member count
+  // Dynamically compute total committee member count from actual membership
   const getMemberCount = (committee: CommitteeDirectoryItem) => {
-    return committee.displayMemberCount || committee.members.length;
+    return committee.members.length;
   };
 
   return (
@@ -267,11 +276,14 @@ export const CommitteesView: React.FC = () => {
             </div>
           </div>
 
-          {/* 9 Compact Full-Width Accordion Rows (All Collapsed Initially) */}
+          {/* 12 Compact Full-Width Accordion Rows (All Collapsed Initially) */}
           <div className="space-y-2">
             {ORGANISING_COMMITTEES_DIRECTORY.map((committee) => {
               const isExpanded = expandedCommitteeId === committee.id;
               const memberCount = getMemberCount(committee);
+              const displayedMembers = committee.convenor
+                ? committee.members.filter((memberName) => memberName !== committee.convenor)
+                : committee.members;
 
               return (
                 <div
@@ -319,7 +331,9 @@ export const CommitteesView: React.FC = () => {
                       <div className="flex items-center gap-2.5 shrink-0 ml-auto md:ml-0">
                         <div className="flex items-center gap-1.5 text-xs font-semibold text-[#45536B] min-w-[84px] justify-end">
                           <Users className="w-3.5 h-3.5 text-[#7554D9]" />
-                          <span>{memberCount} Members</span>
+                          <span>
+                            {memberCount} {memberCount === 1 ? 'Member' : 'Members'}
+                          </span>
                         </div>
 
                         <div
@@ -349,26 +363,30 @@ export const CommitteesView: React.FC = () => {
                       )}
 
                       {/* Members Grid */}
-                      <div className="space-y-2">
-                        <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-[#EDE9FE] text-[#7554D9] text-[11px] font-bold tracking-wide">
-                          <Users className="w-3 h-3" />
-                          <span>Committee Members ({committee.members.length})</span>
-                        </div>
+                      {displayedMembers.length > 0 && (
+                        <div className="space-y-2">
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-[#EDE9FE] text-[#7554D9] text-[11px] font-bold tracking-wide">
+                            <Users className="w-3 h-3" />
+                            <span>
+                              Committee {displayedMembers.length === 1 ? 'Member' : 'Members'} ({displayedMembers.length})
+                            </span>
+                          </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-                          {committee.members.map((memberName, mIdx) => (
-                            <div
-                              key={mIdx}
-                              className="px-3 py-2 rounded-xl bg-slate-50/90 hover:bg-[#F5F2FE]/60 border border-slate-200/70 transition-all flex items-center gap-2"
-                            >
-                              <div className="w-1.5 h-1.5 rounded-full bg-gradient-to-r from-[#7554D9] to-[#22C5D9] shrink-0" />
-                              <span className="text-xs sm:text-[13px] font-bold text-[#082746] leading-snug">
-                                {memberName}
-                              </span>
-                            </div>
-                          ))}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                            {displayedMembers.map((memberName, mIdx) => (
+                              <div
+                                key={mIdx}
+                                className="px-3 py-2 rounded-xl bg-slate-50/90 hover:bg-[#F5F2FE]/60 border border-slate-200/70 transition-all flex items-center gap-2"
+                              >
+                                <div className="w-1.5 h-1.5 rounded-full bg-gradient-to-r from-[#7554D9] to-[#22C5D9] shrink-0" />
+                                <span className="text-xs sm:text-[13px] font-bold text-[#082746] leading-snug">
+                                  {memberName}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
                         </div>
-                      </div>
+                      )}
                     </div>
                   )}
                 </div>

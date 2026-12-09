@@ -426,10 +426,21 @@ export interface CommitteeDirectoryItem {
   id: string;
   number: string;
   name: string;
-  iconName: 'clipboard' | 'atom' | 'utensils' | 'bus' | 'calendar' | 'music' | 'book' | 'trophy' | 'megaphone';
+  iconName:
+    | 'wallet'
+    | 'trophy'
+    | 'calendar'
+    | 'clipboard'
+    | 'atom'
+    | 'megaphone'
+    | 'music'
+    | 'book'
+    | 'utensils'
+    | 'bus'
+    | 'hospitality'
+    | 'volunteer';
   convenor?: string;
   members: string[];
-  displayMemberCount?: number;
 }
 
 export const CHIEF_PATRONS = [
@@ -462,43 +473,110 @@ export const CONFERENCE_LEADERSHIP = {
 
 export const ORGANISING_COMMITTEES_DIRECTORY: CommitteeDirectoryItem[] = [
   {
-    id: 'registration',
+    id: 'finance',
     number: '01',
+    name: 'Finance Committee',
+    iconName: 'wallet',
+    members: [
+      'Dr. Manikandan',
+    ],
+  },
+  {
+    id: 'sponsorship',
+    number: '02',
+    name: 'Sponsorship Committee',
+    iconName: 'trophy',
+    members: [
+      'Prof. M.S. Umashankar',
+      'Dr. M. Thirumal',
+    ],
+  },
+  {
+    id: 'inauguration',
+    number: '03',
+    name: 'Inauguration Committee',
+    iconName: 'calendar',
+    convenor: 'Prof. S. Sangeetha',
+    members: [
+      'Prof. S. Sangeetha',
+      'Dr. P.N. Remya',
+      'Dr. Gandi Sony Pears',
+      'Dr. Sruthi Laakshmi M',
+    ],
+  },
+  {
+    id: 'registration',
+    number: '04',
     name: 'Registration Committee',
     iconName: 'clipboard',
     convenor: 'Dr. M. K. Kathiravan',
-    displayMemberCount: 5,
     members: [
+      'Dr. M. K. Kathiravan',
       'Dr. J. Kavitha',
       'Dr. G.P. Pazhani',
       'Dr. R. Kavitha',
       'Dr. N. Krishna Prabha',
-      'Dr. Vineetha R.',
+      'Dr. Vineetha R',
     ],
   },
   {
     id: 'scientific',
-    number: '02',
+    number: '05',
     name: 'Scientific Committee',
     iconName: 'atom',
     convenor: 'Dr. M. G. Rajanandh',
-    displayMemberCount: 5,
     members: [
-      'Dr. K. Gayathiri',
+      'Dr. M. G. Rajanandh',
       'Dr. J. Narayanan',
+      'Dr. K. Gayathiri',
       'Dr. R. Sri Devi',
       'Dr. K. Kanaka Parvathi',
-      'Dr. Nirenjen S.',
+      'Dr. Nirenjen S',
+      'Dr. Soji S',
+    ],
+  },
+  {
+    id: 'social-media',
+    number: '06',
+    name: 'Social Media Committee',
+    iconName: 'megaphone',
+    members: [
+      'Dr. J. Narayanan',
+    ],
+  },
+  {
+    id: 'cultural',
+    number: '07',
+    name: 'Cultural Committee',
+    iconName: 'music',
+    convenor: 'Dr. M. Sumithra',
+    members: [
+      'Dr. M. Sumithra',
+      'Dr. A. Priyadharshini',
+      'Dr. Kella Alekhya',
+    ],
+  },
+  {
+    id: 'souvenir',
+    number: '08',
+    name: 'Souvenir Committee',
+    iconName: 'book',
+    convenor: 'Dr. T.M. Vijayakumar',
+    members: [
+      'Dr. T.M. Vijayakumar',
+      'Dr. S. Sarumathy',
+      'Dr. S. Sakthi Priyadarsini',
+      'Dr. M. Jagadeesan',
     ],
   },
   {
     id: 'catering',
-    number: '03',
+    number: '09',
     name: 'Catering Committee',
     iconName: 'utensils',
     convenor: 'Dr. V. Velmurugan',
-    displayMemberCount: 5,
     members: [
+      'Dr. R. Kamaraj',
       'Dr. V. Velmurugan',
       'Dr. D. Priya',
       'Dr. Rapuru Rushendran',
@@ -508,73 +586,39 @@ export const ORGANISING_COMMITTEES_DIRECTORY: CommitteeDirectoryItem[] = [
   },
   {
     id: 'transport',
-    number: '04',
+    number: '10',
     name: 'Transport and Accommodation Committee',
     iconName: 'bus',
     convenor: 'Dr. V. Manimaran',
-    displayMemberCount: 6,
     members: [
+      'Dr. V. Manimaran',
       'Dr. T. Sundarrajan',
       'Dr. B. ShanthaKumar',
-      'Dr. Nandimandalam Sai Supra Siddhu',
       'Dr. CH Hemanth Kumar',
+      'Dr. Nandimandalam Sai Supra Siddhu',
       'Dr. Chagaleti Bharath Kumar',
     ],
   },
   {
-    id: 'inauguration',
-    number: '05',
-    name: 'Inauguration Committee',
-    iconName: 'calendar',
-    convenor: 'Dr. S. Sangeetha',
-    displayMemberCount: 3,
+    id: 'hospitality',
+    number: '11',
+    name: 'Hospitality Committee',
+    iconName: 'hospitality',
     members: [
-      'Dr. P.N. Remya',
-      'Dr. Gandi Sony Pears',
-      'Dr. Sruthi Laakshmi M.',
+      'Dr. G.V. Anjana',
+      'Dr. Farhath Sherin',
+      'Mrs. Sukanya vijayan',
     ],
   },
   {
-    id: 'cultural',
-    number: '06',
-    name: 'Cultural Committee',
-    iconName: 'music',
-    convenor: 'Dr. M. Sumithra',
-    displayMemberCount: 2,
+    id: 'volunteer',
+    number: '12',
+    name: 'Volunteer Committee',
+    iconName: 'volunteer',
     members: [
-      'Dr. A. Priyadharshini',
-      'Dr. Kella Alekhya',
-    ],
-  },
-  {
-    id: 'souvenir',
-    number: '07',
-    name: 'Souvenir Committee',
-    iconName: 'book',
-    convenor: 'Dr. Vijayakumar T. M.',
-    displayMemberCount: 3,
-    members: [
-      'Dr. S. Sarumathy',
-      'Dr. S. Sakthi Priyadarsini',
+      'Dr. K.S. Kokilambigai',
       'Dr. M. Jagadeesan',
-    ],
-  },
-  {
-    id: 'sponsorship',
-    number: '08',
-    name: 'Sponsorship Committee',
-    iconName: 'trophy',
-    members: [
-      'Dr. M. S. Umashankar',
-    ],
-  },
-  {
-    id: 'social-media',
-    number: '09',
-    name: 'Social Media Committee',
-    iconName: 'megaphone',
-    members: [
-      'Dr. J. Narayanan',
+      'Dr Marina A',
     ],
   },
 ];

@@ -307,9 +307,10 @@ export const INVITED_SPEAKERS: Speaker[] = [
     id: 'speaker-2',
     name: 'Prof. Claudiu T. Supuran',
     titlePrefix: 'Prof.',
-    affiliationPlaceholder: 'Professor & Eminent Researcher (Affiliation details will be announced)',
+    affiliationPlaceholder:
+      'Professor, University of Florence, Neurofarba Department, Sezione di Chimica Farmaceutica, Via Ugo Schiff 6, Sesto Fiorentino (Florence), Italy',
     linkedInUrl: 'https://www.linkedin.com/in/claudiu-supuran-b0b60643/',
-    domain: 'Medicinal Chemistry & Enzyme Inhibition',
+    domain: '',
   },
   {
     id: 'speaker-3',

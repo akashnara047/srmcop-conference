@@ -9,7 +9,7 @@ export interface InvitedSpeakerProfile {
   id: string;
   category: SpeakerCategory;
   name: string;
-  specialty: string;
+  specialty?: string;
   designation: string;
   department?: string;
   affiliation?: string;
@@ -66,9 +66,9 @@ const INVITED_SPEAKERS_DATA: InvitedSpeakerProfile[] = [
     id: 'speaker-2',
     category: 'International',
     name: 'Prof. Claudiu T. Supuran',
-    specialty: 'Medicinal Chemistry & Enzyme Inhibition',
-    designation: 'Full Professor of Medicinal Chemistry',
-    affiliation: 'University of Florence, Italy',
+    designation: 'Professor',
+    affiliation:
+      'University of Florence\nNeurofarba Department, Sezione di Chimica Farmaceutica\nVia Ugo Schiff 6, Sesto Fiorentino (Florence)\nItaly',
     biography:
       'Prof. Claudiu T. Supuran is an internationally recognised medicinal chemist whose research focuses on the medicinal chemistry and biochemistry of metalloenzymes, particularly carbonic anhydrases. His work includes the discovery and characterisation of carbonic anhydrase families and isoforms, the design of novel enzyme inhibitors and activators, and investigation of their molecular mechanisms and therapeutic applications. One of the inhibitors developed in his laboratory, SLC-0111, is currently in Phase 1b/2 clinical trials for metastatic hypoxic tumours.',
     provisionalTalkTitle:
@@ -106,11 +106,10 @@ const INVITED_SPEAKERS_DATA: InvitedSpeakerProfile[] = [
     id: 'speaker-5',
     category: 'National',
     name: 'Dr. Biswadip Banerji',
-    specialty: 'Organic & Medicinal Chemistry',
     designation:
-      'Scientist-G and Head, Organic & Medicinal Chemistry Division and Central Instrumentation Facility Division',
+      'Chief Scientist G\nHead of the Department, Organic & Medicinal Chemistry Division\nHead of the Department, Central Instrumentation Facility (CIF)',
     affiliation:
-      'Organic & Medicinal Chemistry Division, Indian Institute of Chemical Biology (CSIR-IICB), 4, Raja S. C. Mullick Road, Jadavpur, Kolkata, India – 700032.',
+      'CSIR-Indian Institute of Chemical Biology (CSIR-IICB), Jadavpur, Kolkata.',
     biography:
       'Dr. Biswadip Banerji is an accomplished organic chemist whose research integrates innovative synthetic chemistry with biomedical applications. His work focuses on developing novel synthetic methodologies for constructing libraries of biologically relevant small molecules (NCEs), followed by their systematic biological evaluation. His research experience includes postdoctoral work at the University of Oxford, UK, and the Institute of Chemical and Engineering Sciences, Singapore. Prior to joining CSIR-IICB, he served as a Team Leader at TCG Lifesciences, Kolkata.',
     provisionalTalkTitle: 'Developing a Hybrid PARP-1 Inhibitor; Glioma and Our Recent Results',
@@ -348,18 +347,16 @@ export const SpeakersView: React.FC = () => {
                       aria-label={`View speaker details for ${speaker.name}`}
                       className="group w-full h-full text-left bg-white/94 hover:bg-white border border-[#DDD6FE]/90 hover:border-[#7554D9]/60 rounded-2xl p-3.5 sm:p-4 shadow-[0_6px_20px_rgba(117,84,217,0.06)] hover:shadow-[0_12px_28px_rgba(117,84,217,0.12)] transition-all duration-200 flex flex-col justify-between cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#7554D9]"
                     >
-                      {/* Top Group: Compact 4:3 Photo + Speaker Identity */}
+                      {/* Top Group: 4:5 Portrait Photo + Speaker Identity */}
                       <div className="w-full">
-                        {/* 1. Compact Speaker Photograph (~125–140px desktop height) or Neutral Placeholder */}
-                        <div className="w-full aspect-[4/3] max-h-[210px] lg:aspect-auto lg:h-[132px] xl:h-[138px] rounded-xl overflow-hidden bg-gradient-to-br from-[#EDE9FE]/85 via-[#F5F2FF] to-[#E6F4FE]/85 border border-[#E4DDFB]/85 flex items-center justify-center mb-3">
+                        {/* 1. Portrait-Oriented Speaker Photograph (4:5 aspect ratio) or Neutral Placeholder */}
+                        <div className="w-full max-w-[280px] sm:max-w-[300px] md:max-w-none mx-auto aspect-[4/5] rounded-xl overflow-hidden bg-[#F8FAFC] border border-[#E4DDFB]/85 flex items-center justify-center mb-3">
                           {speaker.photoUrl ? (
                             <OptimizedPicture
                               src={speaker.photoUrl}
                               alt={speaker.name}
-                              className={`w-full h-full object-cover ${
-                                speaker.photoPosition || 'object-[50%_20%]'
-                              } transition-transform duration-300 group-hover:scale-[1.02]`}
-                              sizes="(max-width: 768px) 100vw, 360px"
+                              className="w-full h-full object-contain object-center transition-transform duration-300 group-hover:scale-[1.02]"
+                              sizes="(max-width: 768px) 300px, (max-width: 1024px) 50vw, 360px"
                               loading={category === 'International' ? 'eager' : 'lazy'}
                             />
                           ) : (
@@ -378,18 +375,20 @@ export const SpeakersView: React.FC = () => {
                             {speaker.name}
                           </h3>
 
-                          <p className="text-[12.5px] xl:text-[13px] font-semibold text-[#087E8B] leading-snug mt-0.5">
-                            {speaker.specialty}
-                          </p>
+                          {speaker.specialty && (
+                            <p className="text-[12.5px] xl:text-[13px] font-semibold text-[#087E8B] leading-snug mt-0.5">
+                              {speaker.specialty}
+                            </p>
+                          )}
 
-                          <p className="text-[12px] xl:text-[12.5px] font-medium text-[#1E293B] leading-snug mt-1">
+                          <p className="text-[12px] xl:text-[12.5px] font-medium text-[#1E293B] leading-snug mt-1 whitespace-pre-line break-words">
                             {speaker.department
                               ? `${speaker.designation}, ${speaker.department}`
                               : speaker.designation}
                           </p>
 
                           {speaker.affiliation && (
-                            <p className="text-[12px] font-normal text-[#475569] leading-snug mt-0.5">
+                            <p className="text-[12px] font-normal text-[#475569] leading-snug mt-1 whitespace-pre-line break-words">
                               {speaker.affiliation}
                             </p>
                           )}
@@ -482,13 +481,13 @@ export const SpeakersView: React.FC = () => {
 
             {/* Modal Main Body: Large Photo Left + Identity & Full Biography Right */}
             <div className="flex flex-col sm:flex-row items-start gap-5 sm:gap-6">
-              {/* Left: Larger Speaker Photograph or Neutral Placeholder */}
-              <div className="w-full max-w-[260px] mx-auto sm:mx-0 sm:w-[230px] md:w-[250px] aspect-square rounded-2xl overflow-hidden bg-gradient-to-br from-[#EDE9FE] via-[#F3EFFE] to-[#E6ECFF] border border-[#DDD6FE] shrink-0 flex items-center justify-center shadow-xs">
+              {/* Left: Larger Speaker Photograph (4:5 portrait) or Neutral Placeholder */}
+              <div className="w-full max-w-[240px] mx-auto sm:mx-0 sm:w-[220px] md:w-[240px] aspect-[4/5] rounded-2xl overflow-hidden bg-[#F8FAFC] border border-[#DDD6FE] shrink-0 flex items-center justify-center shadow-xs">
                 {selectedSpeaker.photoUrl ? (
                   <OptimizedPicture
                     src={selectedSpeaker.photoUrl}
                     alt={selectedSpeaker.name}
-                    className="w-full h-full object-cover object-top"
+                    className="w-full h-full object-contain object-center"
                     sizes="260px"
                     loading="eager"
                   />
@@ -511,18 +510,20 @@ export const SpeakersView: React.FC = () => {
                   {selectedSpeaker.name}
                 </h2>
 
-                <p className="text-[15px] sm:text-[16px] font-semibold text-[#087E8B] leading-snug mt-1">
-                  {selectedSpeaker.specialty}
-                </p>
+                {selectedSpeaker.specialty && (
+                  <p className="text-[15px] sm:text-[16px] font-semibold text-[#087E8B] leading-snug mt-1">
+                    {selectedSpeaker.specialty}
+                  </p>
+                )}
 
-                <p className="text-[14px] sm:text-[14.5px] font-medium text-[#1E293B] leading-snug mt-2">
+                <p className="text-[14px] sm:text-[14.5px] font-medium text-[#1E293B] leading-snug mt-2 whitespace-pre-line break-words">
                   {selectedSpeaker.department
                     ? `${selectedSpeaker.designation}, ${selectedSpeaker.department}`
                     : selectedSpeaker.designation}
                 </p>
 
                 {selectedSpeaker.affiliation && (
-                  <p className="text-[13.5px] sm:text-[14px] font-normal text-[#475569] leading-snug mt-0.5">
+                  <p className="text-[13.5px] sm:text-[14px] font-normal text-[#475569] leading-snug mt-1 whitespace-pre-line break-words">
                     {selectedSpeaker.affiliation}
                   </p>
                 )}

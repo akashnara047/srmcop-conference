@@ -478,7 +478,7 @@ export const ORGANISING_COMMITTEES_DIRECTORY: CommitteeDirectoryItem[] = [
     name: 'Finance Committee',
     iconName: 'wallet',
     members: [
-      'Dr. Manikandan',
+      'Prof. K. Manikandan',
     ],
   },
   {

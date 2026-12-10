@@ -9,12 +9,8 @@ import {
 } from 'firebase/firestore';
 import {
   signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  signInWithPopup,
-  GoogleAuthProvider,
   signOut,
   onAuthStateChanged,
-  updatePassword,
   User,
 } from 'firebase/auth';
 import { db, auth, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -27,6 +23,7 @@ import {
   Filter,
   Download,
   Eye,
+  EyeOff,
   ArrowLeft,
   LogOut,
   X,
@@ -79,6 +76,14 @@ import {
   AUTHORIZED_ADMIN_EMAILS,
   isAuthorizedAdminUser,
 } from '../lib/backupService';
+import {
+  MIN_ADMIN_PASSWORD_LENGTH,
+  ORG_SECRETARY_EMAIL,
+  changeAuthenticatedAdminPassword,
+  mapFirebaseAuthError,
+  requestOrgSecretaryPasswordReset,
+  resolveOrgSecretaryEmail,
+} from '../lib/adminAuthService';
 import {
   RegistrationRecord,
   AbstractRecord,
@@ -199,11 +204,21 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
   const [isAdminAuth, setIsAdminAuth] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
 
-  // Login form state
-  const [usernameOrEmail, setUsernameOrEmail] = useState('org.secy.cp');
-  const [password, setPassword] = useState('password123');
+  // Login form state (no default credentials prefilled or exposed in UI)
+  const [usernameOrEmail, setUsernameOrEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+
+  // Forgot Password inline flow state
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
+  const [resetEmailInput, setResetEmailInput] = useState(ORG_SECRETARY_EMAIL);
+  const [isSendingReset, setIsSendingReset] = useState(false);
+  const [resetFeedback, setResetFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   // Live collections from Firestore
   const [registrations, setRegistrations] = useState<RegistrationRecord[]>([]);
@@ -337,7 +352,8 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
   const [duplicateExceptionReason, setDuplicateExceptionReason] = useState('');
   const syncedUniquenessSignatureRef = useRef<string>('');
 
-  // Settings / Password update
+  // Settings / Password update (with current password reauthentication)
+  const [currentPasswordInput, setCurrentPasswordInput] = useState('');
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [passwordChangeMsg, setPasswordChangeMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -604,42 +620,24 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
     void syncMissingUniquenessReservations(registrations, abstracts);
   }, [isAdminAuth, regsSnapshotReady, absSnapshotReady, registrations, abstracts]);
 
-  // Handle Org. Secretary Login
+  // Handle Org. Secretary Login (username/email + password only)
   const handleOrgSecretaryLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
-    setIsLoggingIn(true);
 
-    let effectiveEmail = usernameOrEmail.trim();
-    if (effectiveEmail.toLowerCase() === 'org.secy.cp') {
-      effectiveEmail = 'org.secy.cp@srmist.edu.in';
-    } else if (!effectiveEmail.includes('@')) {
-      effectiveEmail = `${effectiveEmail}@srmist.edu.in`;
+    const effectiveEmail = resolveOrgSecretaryEmail(usernameOrEmail);
+    if (!effectiveEmail) {
+      setLoginError('Please enter your username or email address.');
+      return;
+    }
+    if (!password) {
+      setLoginError('Please enter your password.');
+      return;
     }
 
+    setIsLoggingIn(true);
     try {
-      let cred;
-      try {
-        cred = await signInWithEmailAndPassword(auth, effectiveEmail, password);
-      } catch (signInErr: any) {
-        // If user not found and logging in as default org.secy.cp, bootstrap account
-        if (
-          signInErr.code === 'auth/user-not-found' ||
-          signInErr.code === 'auth/invalid-credential'
-        ) {
-          if (effectiveEmail === 'org.secy.cp@srmist.edu.in' && password === 'password123') {
-            try {
-              cred = await createUserWithEmailAndPassword(auth, effectiveEmail, password);
-            } catch (createErr: any) {
-              throw signInErr;
-            }
-          } else {
-            throw signInErr;
-          }
-        } else {
-          throw signInErr;
-        }
-      }
+      const cred = await signInWithEmailAndPassword(auth, effectiveEmail, password);
       const authorized = await isAuthorizedAdminUser(cred.user);
       if (!authorized) {
         await signOut(auth);
@@ -648,42 +646,39 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
         );
         return;
       }
+      setPassword('');
+      setShowForgotPassword(false);
+      setResetFeedback(null);
       setIsAdminAuth(true);
     } catch (err: any) {
       console.error('Login error:', err);
-      if (err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') {
-        setLoginError('Invalid password. Please check your credentials and try again.');
-      } else if (err.code === 'auth/user-not-found') {
-        setLoginError('Org. Secretary account not found. Please check username or email.');
-      } else {
-        setLoginError(err.message || 'Authentication failed. Please verify credentials.');
-      }
+      setLoginError(mapFirebaseAuthError(err, 'login'));
     } finally {
       setIsLoggingIn(false);
     }
   };
 
-  // Google Login alternative
-  const handleGoogleLogin = async () => {
-    setLoginError(null);
-    setIsLoggingIn(true);
+  // Handle Forgot Password (sends secure, time-limited Firebase Auth reset email)
+  const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetFeedback(null);
+    setIsSendingReset(true);
+
     try {
-      const provider = new GoogleAuthProvider();
-      const cred = await signInWithPopup(auth, provider);
-      const authorized = await isAuthorizedAdminUser(cred.user);
-      if (!authorized) {
-        await signOut(auth);
-        setLoginError(
-          `Access denied for ${cred.user.email || 'this Google account'}. Only authorised Organising Secretary accounts may sign in.`
-        );
-        return;
+      const result = await requestOrgSecretaryPasswordReset(auth, resetEmailInput);
+      if (result.ok) {
+        setResetFeedback({
+          type: 'success',
+          text: `A secure, time-limited password reset link has been sent to ${result.email}. Please check your inbox (and spam folder) to complete the reset.`,
+        });
+      } else {
+        setResetFeedback({
+          type: 'error',
+          text: result.error,
+        });
       }
-      setIsAdminAuth(true);
-    } catch (err: any) {
-      console.error('Google login error:', err);
-      setLoginError(err.message || 'Google authentication failed.');
     } finally {
-      setIsLoggingIn(false);
+      setIsSendingReset(false);
     }
   };
 
@@ -1766,33 +1761,30 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
     }
   };
 
-  // Password Update
+  // Secure Password Update (verifies current password via reauthentication and updates existing account)
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPasswordChangeMsg(null);
-    if (!newPasswordInput || newPasswordInput.length < 6) {
-      setPasswordChangeMsg({ type: 'error', text: 'Password must be at least 6 characters long.' });
-      return;
-    }
-    if (newPasswordInput !== confirmPasswordInput) {
-      setPasswordChangeMsg({ type: 'error', text: 'New passwords do not match.' });
-      return;
-    }
-
-    if (!auth.currentUser) {
-      setPasswordChangeMsg({ type: 'error', text: 'No authenticated session found.' });
-      return;
-    }
-
     setIsChangingPassword(true);
+
     try {
-      await updatePassword(auth.currentUser, newPasswordInput);
-      setPasswordChangeMsg({ type: 'success', text: 'Password successfully updated!' });
-      setNewPasswordInput('');
-      setConfirmPasswordInput('');
-    } catch (err: any) {
-      console.error('Password change error:', err);
-      setPasswordChangeMsg({ type: 'error', text: err.message || 'Failed to update password.' });
+      const result = await changeAuthenticatedAdminPassword(auth.currentUser, {
+        currentPassword: currentPasswordInput,
+        newPassword: newPasswordInput,
+        confirmPassword: confirmPasswordInput,
+      });
+
+      if (result.ok) {
+        setPasswordChangeMsg({
+          type: 'success',
+          text: 'Your Org. Secretary password has been updated successfully. Use your new password for all future logins.',
+        });
+        setCurrentPasswordInput('');
+        setNewPasswordInput('');
+        setConfirmPasswordInput('');
+      } else {
+        setPasswordChangeMsg({ type: 'error', text: result.error });
+      }
     } finally {
       setIsChangingPassword(false);
     }
@@ -2550,81 +2542,178 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
             </p>
           </div>
 
-          {loginError && (
-            <div className="p-3 bg-red-500/15 border border-red-500/30 text-xs text-red-300 rounded-lg flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-              <span>{loginError}</span>
-            </div>
+          {!showForgotPassword ? (
+            <>
+              {loginError && (
+                <div className="p-3 bg-red-500/15 border border-red-500/30 text-xs text-red-300 rounded-lg flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <span>{loginError}</span>
+                </div>
+              )}
+
+              {/* Sign-In Form */}
+              <form onSubmit={handleOrgSecretaryLogin} className="space-y-4">
+                <div className="space-y-1.5 text-left">
+                  <label
+                    htmlFor="org-secretary-username"
+                    className="text-[12px] font-semibold text-slate-300"
+                  >
+                    Username / Email
+                  </label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
+                    <input
+                      id="org-secretary-username"
+                      type="text"
+                      required
+                      autoComplete="username"
+                      value={usernameOrEmail}
+                      onChange={(e) => setUsernameOrEmail(e.target.value)}
+                      placeholder="Enter username or email"
+                      className="w-full pl-9 pr-3 py-2.5 bg-slate-900/70 border border-slate-700 rounded-lg text-sm text-white placeholder-slate-500 outline-none focus:border-purple-400 focus:ring-1 focus:ring-purple-400 transition-all font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 text-left">
+                  <label
+                    htmlFor="org-secretary-password"
+                    className="text-[12px] font-semibold text-slate-300"
+                  >
+                    Password
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
+                    <input
+                      id="org-secretary-password"
+                      type={showLoginPassword ? 'text' : 'password'}
+                      required
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full pl-9 pr-10 py-2.5 bg-slate-900/70 border border-slate-700 rounded-lg text-sm text-white placeholder-slate-500 outline-none focus:border-purple-400 focus:ring-1 focus:ring-purple-400 transition-all"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowLoginPassword((prev) => !prev)}
+                      aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-2.5 p-0.5 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+                    >
+                      {showLoginPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                  <div className="flex justify-end pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLoginError(null);
+                        setResetFeedback(null);
+                        setResetEmailInput(
+                          usernameOrEmail.trim()
+                            ? resolveOrgSecretaryEmail(usernameOrEmail)
+                            : ORG_SECRETARY_EMAIL
+                        );
+                        setShowForgotPassword(true);
+                      }}
+                      className="text-xs font-medium text-purple-300 hover:text-cyan-300 transition-colors cursor-pointer"
+                    >
+                      Forgot Password?
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isLoggingIn}
+                  className="w-full py-2.5 bg-gradient-to-r from-[#6D3CE2] via-[#8545EB] to-[#9333EA] hover:opacity-95 text-white text-xs font-bold uppercase tracking-wider rounded-lg shadow-md shadow-purple-500/20 cursor-pointer transition-all hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50"
+                >
+                  {isLoggingIn ? 'Authenticating...' : 'Sign In to Org. Secretary Dashboard'}
+                </button>
+              </form>
+            </>
+          ) : (
+            <>
+              {/* Forgot Password Panel */}
+              <div className="space-y-4">
+                <div className="text-left space-y-1">
+                  <h2 className="text-sm font-bold text-white font-heading">
+                    Reset Org. Secretary Password
+                  </h2>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    A secure, time-limited password reset link will be sent to the registered Org. Secretary email address.
+                  </p>
+                </div>
+
+                {resetFeedback && (
+                  <div
+                    className={`p-3 border text-xs rounded-lg flex items-start gap-2 ${
+                      resetFeedback.type === 'success'
+                        ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-200'
+                        : 'bg-red-500/15 border-red-500/30 text-red-300'
+                    }`}
+                  >
+                    {resetFeedback.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                    )}
+                    <span>{resetFeedback.text}</span>
+                  </div>
+                )}
+
+                <form onSubmit={handleForgotPasswordSubmit} className="space-y-4">
+                  <div className="space-y-1.5 text-left">
+                    <label
+                      htmlFor="org-secretary-reset-email"
+                      className="text-[12px] font-semibold text-slate-300"
+                    >
+                      Registered Username / Email
+                    </label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
+                      <input
+                        id="org-secretary-reset-email"
+                        type="text"
+                        required
+                        autoComplete="username"
+                        value={resetEmailInput}
+                        onChange={(e) => setResetEmailInput(e.target.value)}
+                        placeholder={ORG_SECRETARY_EMAIL}
+                        className="w-full pl-9 pr-3 py-2.5 bg-slate-900/70 border border-slate-700 rounded-lg text-sm text-white placeholder-slate-500 outline-none focus:border-purple-400 focus:ring-1 focus:ring-purple-400 transition-all font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSendingReset}
+                    className="w-full py-2.5 bg-gradient-to-r from-[#6D3CE2] via-[#8545EB] to-[#9333EA] hover:opacity-95 text-white text-xs font-bold uppercase tracking-wider rounded-lg shadow-md shadow-purple-500/20 cursor-pointer transition-all hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50"
+                  >
+                    {isSendingReset ? 'Sending Reset Link...' : 'Send Password Reset Email'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowForgotPassword(false);
+                      setResetFeedback(null);
+                    }}
+                    className="w-full py-2 text-xs font-semibold text-slate-300 hover:text-white flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Back to Sign In</span>
+                  </button>
+                </form>
+              </div>
+            </>
           )}
 
-          {/* Form */}
-          <form onSubmit={handleOrgSecretaryLogin} className="space-y-4">
-            <div className="space-y-1.5 text-left">
-              <label className="text-[12px] font-semibold text-slate-300">
-                Username / Email
-              </label>
-              <div className="relative">
-                <Mail className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
-                <input
-                  type="text"
-                  required
-                  value={usernameOrEmail}
-                  onChange={(e) => setUsernameOrEmail(e.target.value)}
-                  placeholder="org.secy.cp"
-                  className="w-full pl-9 pr-3 py-2.5 bg-slate-900/70 border border-slate-700 rounded-lg text-sm text-white placeholder-slate-500 outline-none focus:border-purple-400 focus:ring-1 focus:ring-purple-400 transition-all font-mono"
-                />
-              </div>
-              <p className="text-[11px] text-slate-400">
-                Default: <span className="font-mono text-cyan-300">org.secy.cp</span> (Dr. N. Damodharan)
-              </p>
-            </div>
-
-            <div className="space-y-1.5 text-left">
-              <label className="text-[12px] font-semibold text-slate-300">
-                Password
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full pl-9 pr-3 py-2.5 bg-slate-900/70 border border-slate-700 rounded-lg text-sm text-white placeholder-slate-500 outline-none focus:border-purple-400 focus:ring-1 focus:ring-purple-400 transition-all"
-                />
-              </div>
-              <p className="text-[11px] text-slate-400">
-                Default: <span className="font-mono text-cyan-300">password123</span>
-              </p>
-            </div>
-
-            <button
-              type="submit"
-              disabled={isLoggingIn}
-              className="w-full py-2.5 bg-gradient-to-r from-[#6D3CE2] via-[#8545EB] to-[#9333EA] hover:opacity-95 text-white text-xs font-bold uppercase tracking-wider rounded-lg shadow-md shadow-purple-500/20 cursor-pointer transition-all hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50"
-            >
-              {isLoggingIn ? 'Authenticating...' : 'Sign In to Org. Secretary Dashboard'}
-            </button>
-          </form>
-
-          <div className="relative flex items-center justify-center my-3">
-            <div className="border-t border-slate-700/60 w-full" />
-            <span className="bg-[#12183F] px-2 text-[10px] text-slate-500 uppercase tracking-widest absolute">
-              OR
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleGoogleLogin}
-            disabled={isLoggingIn}
-            className="w-full py-2.5 bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700 text-slate-200 text-xs font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer transition-colors"
-          >
-            <span>Sign in with Google Account</span>
-          </button>
-
-          <div className="pt-2 text-center text-[11px] text-slate-500 border-t border-slate-800">
+          <div className="pt-3 text-center text-[11px] text-slate-500 border-t border-slate-800">
             SRM College of Pharmacy, SRMIST · Conference 2027
           </div>
         </div>
@@ -6485,29 +6574,36 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                   </div>
                   <div>
                     <span className="text-[10px] uppercase text-slate-400 block font-semibold">Username / Email</span>
-                    <strong className="text-slate-800 font-mono">org.secy.cp@srmist.edu.in</strong>
+                    <strong className="text-slate-800 font-mono">
+                      {user?.email || ORG_SECRETARY_EMAIL}
+                    </strong>
                   </div>
                 </div>
               </div>
 
               {/* Password Change Form */}
               <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-2xs space-y-4">
-                <h3 className="text-sm font-bold text-slate-900">
-                  Change Org. Secretary Password
-                </h3>
+                <div className="space-y-1">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Change Password
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Verify your current password to securely update the password for your existing Org. Secretary account.
+                  </p>
+                </div>
 
                 {passwordChangeMsg && (
                   <div
-                    className={`p-3 rounded-lg text-xs flex items-center gap-2 ${
+                    className={`p-3 rounded-lg text-xs flex items-start gap-2 ${
                       passwordChangeMsg.type === 'success'
                         ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                         : 'bg-red-50 text-red-800 border border-red-200'
                     }`}
                   >
                     {passwordChangeMsg.type === 'success' ? (
-                      <Check className="w-4 h-4 text-emerald-600" />
+                      <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                     ) : (
-                      <AlertTriangle className="w-4 h-4 text-red-600" />
+                      <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
                     )}
                     <span>{passwordChangeMsg.text}</span>
                   </div>
@@ -6515,33 +6611,68 @@ export const AdminPortal: React.FC<{ onExit: () => void }> = ({ onExit }) => {
 
                 <form onSubmit={handleChangePassword} className="space-y-3 text-xs">
                   <div className="space-y-1">
-                    <label className="font-semibold text-slate-700">New Password</label>
+                    <label
+                      htmlFor="settings-current-password"
+                      className="font-semibold text-slate-700"
+                    >
+                      Current Password
+                    </label>
                     <input
+                      id="settings-current-password"
                       type="password"
                       required
-                      value={newPasswordInput}
-                      onChange={(e) => setNewPasswordInput(e.target.value)}
-                      placeholder="Minimum 6 characters"
-                      className="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg outline-none focus:border-purple-500"
+                      autoComplete="current-password"
+                      value={currentPasswordInput}
+                      onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                      placeholder="Enter your current password"
+                      className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500/30"
                     />
                   </div>
 
                   <div className="space-y-1">
-                    <label className="font-semibold text-slate-700">Confirm New Password</label>
+                    <label
+                      htmlFor="settings-new-password"
+                      className="font-semibold text-slate-700"
+                    >
+                      New Password
+                    </label>
                     <input
+                      id="settings-new-password"
                       type="password"
                       required
+                      minLength={MIN_ADMIN_PASSWORD_LENGTH}
+                      autoComplete="new-password"
+                      value={newPasswordInput}
+                      onChange={(e) => setNewPasswordInput(e.target.value)}
+                      placeholder={`Minimum ${MIN_ADMIN_PASSWORD_LENGTH} characters`}
+                      className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500/30"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="settings-confirm-password"
+                      className="font-semibold text-slate-700"
+                    >
+                      Confirm New Password
+                    </label>
+                    <input
+                      id="settings-confirm-password"
+                      type="password"
+                      required
+                      minLength={MIN_ADMIN_PASSWORD_LENGTH}
+                      autoComplete="new-password"
                       value={confirmPasswordInput}
                       onChange={(e) => setConfirmPasswordInput(e.target.value)}
                       placeholder="Re-enter new password"
-                      className="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg outline-none focus:border-purple-500"
+                      className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500/30"
                     />
                   </div>
 
                   <button
                     type="submit"
                     disabled={isChangingPassword}
-                    className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white font-semibold rounded-lg text-xs cursor-pointer shadow-xs disabled:opacity-50"
+                    className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white font-semibold rounded-lg text-xs cursor-pointer shadow-xs disabled:opacity-50 transition-colors"
                   >
                     {isChangingPassword ? 'Updating Password...' : 'Update Password'}
                   </button>

@@ -130,7 +130,7 @@ export const Footer: React.FC<FooterProps> = ({ onSelectTab, onOpenAdmin }) => {
           <div className="lg:col-span-7 space-y-3">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#0E1A3D] border border-[#22D3EE]/30 text-[#22D3EE] text-[11px] font-bold tracking-wider uppercase shadow-2xs">
               <span className="w-1.5 h-1.5 rounded-full bg-[#22D3EE]" />
-              <span>INTERNATIONAL CONFERENCE · 2027</span>
+              <span>AICONDD 2027</span>
             </div>
 
             <h2 className="text-2xl sm:text-3xl lg:text-[34px] font-bold font-heading text-white tracking-tight leading-snug">

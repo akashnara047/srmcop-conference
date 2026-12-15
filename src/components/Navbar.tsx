@@ -51,17 +51,34 @@ export const Navbar: React.FC<NavbarProps> = ({
     >
       <div className="max-w-[1440px] mx-auto px-3 sm:px-5 lg:px-6">
         <div className="flex items-center justify-between h-16 sm:h-18 gap-2 lg:gap-3">
-          {/* Mobile Hamburger Button (Left on mobile/tablet) */}
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className={`lg:hidden p-2 rounded-md transition-colors cursor-pointer ${
-              isLightNav ? 'text-[#082746] hover:bg-slate-100' : 'text-slate-200 hover:text-white hover:bg-white/10'
-            }`}
-            aria-label="Toggle navigation menu"
-          >
-            {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
-          </button>
+          {/* Left: Mobile Hamburger Button & AICONDD 2027 Brand Identity */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+              className={`lg:hidden p-2 rounded-md transition-colors cursor-pointer ${
+                isLightNav ? 'text-[#082746] hover:bg-slate-100' : 'text-slate-200 hover:text-white hover:bg-white/10'
+              }`}
+              aria-label="Toggle navigation menu"
+            >
+              {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleNavClick('home')}
+              aria-label="AICONDD 2027 Home"
+              className="inline-flex lg:hidden xl:inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              <span
+                className={`text-sm xl:text-[15px] font-black font-heading tracking-tight whitespace-nowrap ${
+                  isLightNav ? 'text-[#082746]' : 'text-white'
+                }`}
+              >
+                AICONDD <span className={isLightNav ? 'text-[#7554D9]' : 'text-[#67E8F9]'}>2027</span>
+              </span>
+            </button>
+          </div>
 
           {/* Desktop Navigation: All sections directly visible without overflow dropdown */}
           <nav

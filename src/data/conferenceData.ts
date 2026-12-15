@@ -38,7 +38,7 @@ export interface RegistrationFeeItem {
 
 export const REGISTRATION_DEADLINE = '15 January 2027';
 export const SPOT_REGISTRATION_FEE = 3000;
-export const SPOT_REGISTRATION_FEE_FORMATTED = '₹3,000';
+export const SPOT_REGISTRATION_FEE_FORMATTED = '₹4,000';
 
 export const REGISTRATION_FEE_SCHEDULE: RegistrationFeeItem[] = [
   {
@@ -73,7 +73,7 @@ export const REGISTRATION_FEE_SCHEDULE: RegistrationFeeItem[] = [
     id: 'spot',
     category: 'Spot Registration',
     fee: 3000,
-    formattedFee: '₹3,000',
+    formattedFee: '₹4,000',
     tier: 'premium',
   },
   {
@@ -142,14 +142,14 @@ export function getApplicableRegistrationFee(category: string): {
         amount: null,
         formatted: '₹2,000 / ₹3,000',
         label: 'Other Participants',
-        note: `Students, Research Scholars & Faculty: ₹2,000 · Industrial Participants / Spot Registration: ₹3,000 · International Participants: MYR 200 / USD 45.`,
+        note: `Students, Research Scholars & Faculty: ₹2,000 · Industrial Participants: ₹3,000 · Spot Registration: ₹4,000 · International Participants: MYR 200 / USD 45.`,
       };
   }
 }
 
 export const CONFERENCE_INFO = {
   title: 'AI-Powered Innovations in Drug Discovery and Development',
-  shortTitle: 'AI-DD2027',
+  shortTitle: 'AICONDD 2027',
   tagline: 'Transforming Discovery. Accelerating Innovation. Advancing Healthcare.',
   dates: '15–16 February 2027',
   year: '2027',

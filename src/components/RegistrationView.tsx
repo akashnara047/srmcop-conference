@@ -2099,7 +2099,9 @@ export const RegistrationView: React.FC<RegistrationViewProps> = ({
                         </div>
                       ) : (
                         <span
-                          className={`text-lg font-extrabold font-heading tabular-nums mt-1 ${
+                          className={`${
+                            item.formattedFee.length > 10 ? 'text-[15px] sm:text-base' : 'text-lg'
+                          } font-extrabold font-heading tabular-nums mt-1 leading-tight ${
                             item.tier === 'premium' ? 'text-[#087E8B]' : 'text-[#713CE0]'
                           }`}
                         >

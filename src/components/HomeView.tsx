@@ -7,6 +7,7 @@ import {
   INVITED_SPEAKERS,
   PRESENTATION_FORMATS,
   REGISTRATION_DEADLINE,
+  SPOT_REGISTRATION_FEE_FORMATTED,
 } from '../data/conferenceData';
 import {
   Calendar, MapPin, ArrowRight, FileText, CheckCircle2, Check, User, Monitor,
@@ -14,7 +15,7 @@ import {
   Mic, Presentation, Handshake, Star, ArrowUp, ExternalLink, Shield, Clock,
   Trophy, Lightbulb, Target, X, Mail, FlaskConical, TrendingUp, Info,
   Layers, Pill, Microscope, GraduationCap, UserPlus, Download, BookOpen,
-  UserCheck, ClipboardCheck, Bell, Globe, Landmark
+  UserCheck, Bell, Globe, Landmark
 } from 'lucide-react';
 import {
   SRMISTLogo, SRMPharmacyLogo, INTILogo, IPALogo,
@@ -270,35 +271,34 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
               CENTER: OPEN CONFERENCE HERO INFORMATION OVER COASTAL SCENERY
              --------------------------------------------------------------------- */}
           <div className="max-w-4xl mx-auto w-full py-2.5 sm:py-4 md:py-5 text-center space-y-4 sm:space-y-5">
-            {/* Approved Violet-Blue Transparent Glass Pill Identifier */}
+            {/* Prominent Conference Identity: AICONDD 2027 */}
             <div className="flex justify-center">
               <div
-                className="inline-flex items-center justify-center px-5 sm:px-8 py-1.5 sm:py-2 rounded-full border border-white/30"
+                className="inline-flex items-center justify-center px-6 sm:px-9 py-2 sm:py-2.5 rounded-full border border-white/35"
                 style={{
                   background:
-                    'linear-gradient(135deg, rgba(84, 52, 138, 0.44) 0%, rgba(34, 52, 114, 0.42) 55%, rgba(24, 62, 118, 0.40) 100%)',
+                    'linear-gradient(135deg, rgba(84, 52, 138, 0.50) 0%, rgba(34, 52, 114, 0.46) 55%, rgba(24, 62, 118, 0.44) 100%)',
                   backdropFilter: 'blur(10px)',
                   WebkitBackdropFilter: 'blur(10px)',
                   boxShadow:
-                    '0 8px 22px rgba(8, 16, 42, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.28)',
+                    '0 8px 22px rgba(8, 16, 42, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.30)',
                 }}
               >
-                <span className="text-[11px] sm:text-[13px] md:text-[15px] font-bold uppercase tracking-[0.2em] sm:tracking-[0.26em] text-white [text-shadow:0_1px_8px_rgba(4,12,34,0.8)]">
-                  INTERNATIONAL CONFERENCE <span className="text-[#67E8F9] mx-0.5">·</span>{' '}
-                  <span className="text-[#67E8F9]">2027</span>
+                <span className="text-sm sm:text-base md:text-lg font-black uppercase tracking-[0.22em] sm:tracking-[0.28em] text-white font-heading [text-shadow:0_2px_10px_rgba(4,12,34,0.85)]">
+                  AICONDD <span className="text-[#67E8F9]">2027</span>
                 </span>
               </div>
             </div>
 
             {/* Main Title: AI-Powered Innovations in Drug Discovery and Development */}
-            <h2 className="text-3xl sm:text-4xl md:text-5xl lg:text-[48px] xl:text-[50px] font-black text-white font-heading leading-[1.18] sm:leading-[1.16] tracking-tight [text-shadow:0_3px_18px_rgba(4,12,34,0.88),0_1px_4px_rgba(0,0,0,0.92)]">
+            <h1 className="text-3xl sm:text-4xl md:text-5xl lg:text-[48px] xl:text-[50px] font-black text-white font-heading leading-[1.18] sm:leading-[1.16] tracking-tight [text-shadow:0_3px_18px_rgba(4,12,34,0.88),0_1px_4px_rgba(0,0,0,0.92)]">
               AI-Powered{' '}
               <span className="text-[#22D3EE] [text-shadow:0_2px_16px_rgba(4,12,34,0.92),0_1px_3px_rgba(0,0,0,0.88)]">
                 Innovations
               </span>{' '}
               in
               <span className="block mt-1.5 sm:mt-2">Drug Discovery and Development</span>
-            </h2>
+            </h1>
 
             {/* Tagline directly over coastal scenery with delicate side lines */}
             <div className="flex items-center justify-center gap-3 max-w-3xl mx-auto">
@@ -612,21 +612,15 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
                 </h3>
               </div>
 
-              {/* Three Horizontal Feature Cards */}
+              {/* Three Static Informational Highlight Items */}
               <div className="space-y-3 flex-1 flex flex-col justify-between">
                 {/* 1. Oral Presentations (Cyan/Light-Blue Background) */}
-                <div
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => onNavigate('abstracts')}
-                  onKeyDown={(e) => e.key === 'Enter' && onNavigate('abstracts')}
-                  className="bg-gradient-to-r from-[#F0FAFB] to-[#E2F7F9] border border-[#BDEEF5] rounded-2xl p-4 flex items-center gap-4 hover:shadow-md hover:border-[#087E8B] transition-all group cursor-pointer"
-                >
-                  <div className="w-12 h-12 rounded-xl bg-white text-[#087E8B] flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
+                <div className="bg-gradient-to-r from-[#F0FAFB] to-[#E2F7F9] border border-[#BDEEF5] rounded-2xl p-4 flex items-center gap-4">
+                  <div className="w-12 h-12 rounded-xl bg-white text-[#087E8B] flex items-center justify-center shrink-0 shadow-2xs">
                     <Presentation className="w-5 h-5 stroke-[2.2]" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-base sm:text-[18.5px] lg:text-[19px] font-extrabold text-[#082746] font-heading group-hover:text-[#087E8B] transition-colors">
+                    <div className="text-base sm:text-[18.5px] lg:text-[19px] font-extrabold text-[#082746] font-heading">
                       Oral Presentations
                     </div>
                     <div className="text-[13.5px] sm:text-[15px] lg:text-[15.5px] text-[#52617A] leading-snug mt-1">
@@ -636,18 +630,12 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
                 </div>
 
                 {/* 2. Poster Presentations (Soft Peach/Light-Orange Background) */}
-                <div
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => onNavigate('abstracts')}
-                  onKeyDown={(e) => e.key === 'Enter' && onNavigate('abstracts')}
-                  className="bg-gradient-to-r from-[#FFF8F1] to-[#FDEEE0] border border-[#FCDABA] rounded-2xl p-4 flex items-center gap-4 hover:shadow-md hover:border-[#EA580C] transition-all group cursor-pointer"
-                >
-                  <div className="w-12 h-12 rounded-xl bg-white text-[#EA580C] flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
+                <div className="bg-gradient-to-r from-[#FFF8F1] to-[#FDEEE0] border border-[#FCDABA] rounded-2xl p-4 flex items-center gap-4">
+                  <div className="w-12 h-12 rounded-xl bg-white text-[#EA580C] flex items-center justify-center shrink-0 shadow-2xs">
                     <FileText className="w-5 h-5 stroke-[2.2]" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-base sm:text-[18.5px] lg:text-[19px] font-extrabold text-[#082746] font-heading group-hover:text-[#EA580C] transition-colors">
+                    <div className="text-base sm:text-[18.5px] lg:text-[19px] font-extrabold text-[#082746] font-heading">
                       Poster Presentations
                     </div>
                     <div className="text-[13.5px] sm:text-[15px] lg:text-[15.5px] text-[#52617A] leading-snug mt-1">
@@ -657,18 +645,12 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
                 </div>
 
                 {/* 3. Plenary & Parallel Sessions (Soft Lavender Background) */}
-                <div
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => onNavigate('programme')}
-                  onKeyDown={(e) => e.key === 'Enter' && onNavigate('programme')}
-                  className="bg-gradient-to-r from-[#FAF8FF] to-[#EDE6FE] border border-[#E2D6FD] rounded-2xl p-4 flex items-center gap-4 hover:shadow-md hover:border-[#7554D9] transition-all group cursor-pointer"
-                >
-                  <div className="w-12 h-12 rounded-xl bg-white text-[#7554D9] flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
+                <div className="bg-gradient-to-r from-[#FAF8FF] to-[#EDE6FE] border border-[#E2D6FD] rounded-2xl p-4 flex items-center gap-4">
+                  <div className="w-12 h-12 rounded-xl bg-white text-[#7554D9] flex items-center justify-center shrink-0 shadow-2xs">
                     <Users className="w-5 h-5 stroke-[2.2]" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-base sm:text-[18.5px] lg:text-[19px] font-extrabold text-[#082746] font-heading group-hover:text-[#7554D9] transition-colors">
+                    <div className="text-base sm:text-[18.5px] lg:text-[19px] font-extrabold text-[#082746] font-heading">
                       Plenary & Parallel Sessions
                     </div>
                     <div className="text-[13.5px] sm:text-[15px] lg:text-[15.5px] text-[#52617A] leading-snug mt-1">
@@ -1920,13 +1902,12 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
           - Centered gradient badge: "IMPORTANT DATES & DEADLINES" with Calendar icon & flanking rules
           - Main heading: "Important Dates & Deadlines"
           - Subtitle: "Plan your participation and stay updated with key timelines for the conference."
-          - Four deadline cards in a single horizontal row on desktop:
+          - Three deadline cards in a single horizontal row on desktop:
             1. Abstract Submission Deadline (31 December 2026) - Blue accent, FileText icon
             2. Registration Deadline (15 January 2027) - Lavender/Violet accent, UserCheck icon
-            3. Full Paper Submission (01 February 2027) - Cyan accent, ClipboardCheck icon
-            4. Acceptance Notification (02 February 2027) - Soft peach accent, Bell icon
+            3. Acceptance Notification (02 February 2027) - Soft peach accent, Bell icon
           - Prominent horizontal conference dates banner: "CONFERENCE DATES | 15–16 February 2027"
-          - Five-step chronological timeline strip with connecting gradient line & circular nodes
+          - Four-step chronological timeline strip with connecting gradient line & circular nodes
           - Left 3D decorative calendar & clock illustration, subtle molecular & scientific motifs
          ========================================================================= */}
       <section
@@ -1995,7 +1976,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
 
           {/* 2. DEADLINE CARDS (POSITIONED IN CENTRAL & RIGHT PORTIONS ON DESKTOP TO KEEP 3D CALENDAR FULLY VISIBLE) */}
           <div className="xl:pl-56 2xl:pl-64">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-4 lg:gap-4 xl:gap-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-4 lg:gap-4 xl:gap-5">
               {/* Card 1 – Abstract Submission Deadline (Blue accent) */}
               <div className="bg-white/95 backdrop-blur-md rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-[#BAE6FD] hover:border-[#0284C7]/60 shadow-md hover:shadow-xl transition-all duration-300 hover:-translate-y-1 flex items-start gap-3.5 group">
                 <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-[#E0F2FE] text-[#0284C7] flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
@@ -2032,25 +2013,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
                 </div>
               </div>
 
-              {/* Card 3 – Full Paper Submission (Cyan accent) */}
-              <div className="bg-white/95 backdrop-blur-md rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-[#CFFAFE] hover:border-[#0891B2]/60 shadow-md hover:shadow-xl transition-all duration-300 hover:-translate-y-1 flex items-start gap-3.5 group">
-                <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-[#CCFBF1] text-[#087E8B] flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
-                  <ClipboardCheck className="w-5 h-5 stroke-[2.2]" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-[11.5px] sm:text-xs font-bold text-[#45536B] leading-tight font-['Inter',sans-serif]">
-                    Full Paper Submission
-                  </div>
-                  <div className="text-base sm:text-lg lg:text-[18px] xl:text-[19px] font-black text-[#082746] font-['Plus_Jakarta_Sans',sans-serif] tracking-tight mt-0.5 leading-snug">
-                    01 February 2027
-                  </div>
-                  <div className="text-[11px] sm:text-xs text-[#52617A] leading-tight mt-1 font-['Inter',sans-serif]">
-                    Last date for full paper submission.
-                  </div>
-                </div>
-              </div>
-
-              {/* Card 4 – Acceptance Notification (Soft peach accent) */}
+              {/* Card 3 – Acceptance Notification (Soft peach accent) */}
               <div className="bg-white/95 backdrop-blur-md rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-[#FED7AA] hover:border-[#EA580C]/60 shadow-md hover:shadow-xl transition-all duration-300 hover:-translate-y-1 flex items-start gap-3.5 group">
                 <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-[#FFEDD5] text-[#EA580C] flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
                   <Bell className="w-5 h-5 stroke-[2.2]" />
@@ -2102,8 +2065,8 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
               {/* Continuous connecting horizontal gradient line */}
               <div className="absolute top-6 left-12 right-12 h-[3.5px] bg-gradient-to-r from-[#0284C7] via-[#7554D9] to-[#22C5D9] rounded-full z-0 opacity-80" />
 
-              {/* 5 Milestone Nodes */}
-              <div className="relative z-10 grid grid-cols-5 gap-2 text-center">
+              {/* 4 Milestone Nodes */}
+              <div className="relative z-10 grid grid-cols-4 gap-2 text-center">
                 {/* Step 1: Abstract Submission */}
                 <div className="flex flex-col items-center">
                   <div className="w-12 h-12 rounded-full bg-[#E0F2FE] border-2 border-[#38BDF8] text-[#0284C7] flex items-center justify-center shadow-md hover:scale-110 transition-transform">
@@ -2130,20 +2093,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
                   </div>
                 </div>
 
-                {/* Step 3: Full Paper Submission */}
-                <div className="flex flex-col items-center">
-                  <div className="w-12 h-12 rounded-full bg-[#CCFBF1] border-2 border-[#22C5D9] text-[#087E8B] flex items-center justify-center shadow-md hover:scale-110 transition-transform">
-                    <ClipboardCheck className="w-5 h-5 stroke-[2.2]" />
-                  </div>
-                  <div className="text-xs lg:text-[13.5px] font-extrabold text-[#082746] font-['Plus_Jakarta_Sans',sans-serif] mt-3 leading-tight min-h-[32px] flex items-center justify-center">
-                    Full Paper Submission
-                  </div>
-                  <div className="mt-2 inline-block px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#ECFEFF] text-[#087E8B] border border-[#CFFAFE] shadow-2xs font-['Inter',sans-serif]">
-                    By 01 February 2027
-                  </div>
-                </div>
-
-                {/* Step 4: Acceptance Notification */}
+                {/* Step 3: Acceptance Notification */}
                 <div className="flex flex-col items-center">
                   <div className="w-12 h-12 rounded-full bg-[#FFEDD5] border-2 border-[#FB923C] text-[#EA580C] flex items-center justify-center shadow-md hover:scale-110 transition-transform">
                     <Bell className="w-5 h-5 stroke-[2.2]" />
@@ -2207,21 +2157,6 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
               </div>
 
               {/* Step 3 Mobile */}
-              <div className="relative z-10 flex items-start gap-3">
-                <div className="absolute -left-8 w-8 h-8 rounded-full bg-[#CCFBF1] border-2 border-[#22C5D9] text-[#087E8B] flex items-center justify-center shrink-0 shadow-xs">
-                  <ClipboardCheck className="w-4 h-4 stroke-[2.2]" />
-                </div>
-                <div>
-                  <div className="text-sm font-bold text-[#082746] font-['Plus_Jakarta_Sans',sans-serif]">
-                    Full Paper Submission
-                  </div>
-                  <div className="mt-1 inline-block px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#ECFEFF] text-[#087E8B] border border-[#CFFAFE]">
-                    By 01 February 2027
-                  </div>
-                </div>
-              </div>
-
-              {/* Step 4 Mobile */}
               <div className="relative z-10 flex items-start gap-3">
                 <div className="absolute -left-8 w-8 h-8 rounded-full bg-[#FFEDD5] border-2 border-[#FB923C] text-[#EA580C] flex items-center justify-center shrink-0 shadow-xs">
                   <Bell className="w-4 h-4 stroke-[2.2]" />
@@ -2497,10 +2432,10 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
           SECTION 8: CALL FOR ABSTRACTS & DELEGATE REGISTRATION (FINAL APPROVED DESIGN)
           - Full-width supplied background: Pastel Biotech Waves with Molecular Flask
           - Centered badge: "CALL FOR ABSTRACTS & DELEGATE REGISTRATION"
-          - Heading: "Participate in AI-DD2027" with curved purple underline flourish
+          - Heading: "Participate in AICONDD 2027" with curved purple underline flourish
           - Subtitle: "Submit your peer-reviewed abstract to one of seven approved tracks and register as a delegate to engage with leading international researchers in drug discovery."
           - Two side-by-side equal-height cards:
-            * Left: Delegate Registration (Official fee structure ₹2,000 / ₹3,000 & 15 January 2027 deadline, gradient button)
+            * Left: Delegate Registration (Official fee structure & 15 January 2027 deadline, gradient button)
             * Right: Abstract Submission (7 TRACKS badge, info banner, white button with violet outline)
           - Bottom process strip (guaranteed single horizontal row on desktop):
             "How to Participate? [1] Register -> [2] Confirm -> [3] Submit"
@@ -2538,7 +2473,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
               Participate in{' '}
               <span className="relative inline-block">
                 <span className="bg-gradient-to-r from-[#7554D9] via-[#6366F1] to-[#22C5D9] bg-clip-text text-transparent">
-                  AI-DD2027
+                  AICONDD 2027
                 </span>
                 <svg
                   className="absolute -bottom-1.5 left-0 w-full h-2.5 text-[#7554D9]"
@@ -2596,7 +2531,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
                   <div className="flex items-center gap-3 text-sm sm:text-[15.5px] text-[#45536B]">
                     <span className="w-2.5 h-2.5 rounded-full bg-[#087E8B] shrink-0" />
                     <span>
-                      Spot Registration: <strong className="font-black text-[#082746] tabular-nums">₹3,000</strong>
+                      Spot Registration: <strong className="font-black text-[#082746] tabular-nums">{SPOT_REGISTRATION_FEE_FORMATTED}</strong>
                     </span>
                   </div>
                   <div className="flex items-center gap-3 text-sm sm:text-[15.5px] text-[#45536B]">
@@ -2750,7 +2685,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
           - Broad, luminous canvas with soft lavender-cyan-white gradient and flowing wave ribbons
           - Badge: INSTITUTIONAL GOVERNANCE & COLLABORATION with flanking gradient lines
           - Heading: Organising Institutions & Collaborating Partners (with gradient & curved cyan underline on Partners)
-          - Subtitle: Bringing together academic leadership and professional collaboration for AI-DD2027.
+          - Subtitle: Bringing together academic leadership and professional collaboration for AICONDD 2027.
           - 4 Institutional Partner Logo Cards:
             * 1. SRMIST (Host Institution, prominent purple border & HOST INSTITUTION top badge, large official SRM logo)
             * 2. SRM College of Pharmacy (Organiser, large official crest & Organiser badge)
@@ -2820,7 +2755,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
             </h2>
 
             <p className="text-base sm:text-lg text-[#334155] font-medium max-w-3xl mx-auto leading-relaxed pt-1">
-              Bringing together academic leadership and professional collaboration for AI-DD2027.
+              Bringing together academic leadership and professional collaboration for AICONDD 2027.
             </p>
           </div>
 
